@@ -4,7 +4,7 @@ Tags: broken link checker, dead link checker, external link checker, broken link
 Requires at least: 6.0
 Tested up to: 7.1
 Requires PHP: 7.4
-Stable tag: 1.7.5
+Stable tag: 1.7.6
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -221,6 +221,13 @@ You can request suggestions matched against existing post and page slugs. Use th
 4. Scan Settings: check timeout, posts and links per batch, user agent and excluded domains.
 
 == Changelog ==
+
+= 1.7.6 =
+
+* Agent answers for the link list, a single link, the link export, a recheck and an address edit now mask tokens, passwords and e-mail addresses found in a stored URL, anchor, error text or redirect target, as the 404 answers already did.
+* Database guard: when a database query fails while the plugin works (a scan step, a settings save, an export, a REST call or an agent ability), the plugin now says so and changes nothing more, instead of reporting a clean result or writing over data it could not read. Settings and job state are read back after every write, so "saved" means saved.
+* Shared DevDome library 1.7.11: on a subdirectory multisite, a site mapped to its own domain now connects as its own site instead of sharing the main site's DevDome account link.
+* Shared DevDome library 1.7.12: a Cloudflare visitor address header is trusted only when the connection itself comes from a Cloudflare address, so a forged header from anywhere else is ignored.
 
 = 1.7.5 =
 

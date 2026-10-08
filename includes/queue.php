@@ -70,7 +70,7 @@ function devdlink_last_error()
 /** Clear the surfaced error (user dismissed / retried). */
 function devdlink_clear_last_error()
 {
-    devdlink_update_setting('last_error', '');
+    return devdlink_update_setting('last_error', '');
 }
 
 /**
@@ -356,7 +356,8 @@ function devdlink_tick_key()
     $key = get_option('devdlink_tick_key', '');
     if (!is_string($key) || strlen($key) < 32) {
         $key = wp_generate_password(48, false);
-        update_option('devdlink_tick_key', $key, false);
+        // Proved write (DESIGN.md 24.5). A key that did not land only costs one refused loopback tick; cron carries on.
+        devdlink_option_write('devdlink_tick_key', $key);
     }
     return $key;
 }
@@ -497,9 +498,8 @@ function devdlink_cancel_job()
         // running chunk, and again right before finalize/report) and marks the scan cancelled
         // itself, so a cancelled job can never be finalized, reported or made "latest scan".
         $flag = isset($job['job_id']) ? (string) $job['job_id'] : 'legacy';
-        // update_option() also returns false when the stored value is already identical, so
-        // the read-back decides whether the flag is durable.
-        if (!update_option('devdlink_cancelled_at', $flag, false) && devdlink_cancelled_job_id() !== $flag) {
+        // Proved write (DESIGN.md 24.5): the row read back decides whether the flag is durable.
+        if (!devdlink_option_write('devdlink_cancelled_at', $flag)) {
             return $db_error;
         }
         if (function_exists('devdlink_tick_lock_held') && devdlink_tick_lock_held()) {
@@ -644,6 +644,20 @@ function devdlink_release_tick_lock($mine)
  */
 function devdlink_run_tick()
 {
+    // DESIGN.md 24: the tick is the one window that answers for its own queries. A stage whose query failed is
+    // marked failed and retried (devdlink_tick_db_error), nothing is auto-resolved, and the mark is rebased on
+    // exit so the caller (REST poller, loopback, cron) is not refused for a failure the tick already recorded.
+    devdlink_db_guard_begin();
+    try {
+        return devdlink_run_tick_guarded();
+    } finally {
+        devdlink_db_guard_rebase();
+        devdlink_db_guard_end();
+    }
+}
+
+function devdlink_run_tick_guarded()
+{
     $job = devdlink_get_job();
     if (devdlink_settings_read_failed()) {
         return null; // an unreadable job is not "no job": do nothing this tick
@@ -679,7 +693,21 @@ function devdlink_run_tick()
         // it must fit inside the host's normal execution limit like any other request. A tick
         // that cannot finish is resumed by the next one — that is the whole point of the queue.
         if ($job['type'] === 'scan' || $job['type'] === 'recheck') {
+            devdlink_db_guard_rebase(); // the mark sits at the start of THIS stage
             $job = devdlink_tick_scan($job);
+            if (devdlink_db_guard_failed()) {
+                if (in_array($job['status'], array('completed', 'cancelled'), true)) {
+                    // The terminal transition itself is proved (scan row, latest-scan settings, all read back);
+                    // only housekeeping after it (history pruning) failed. Record that once and keep the true
+                    // state: a "retrying" message on a completed job would be a lie (Codex 1.7.6 round 1).
+                    devdlink_db_guard_rebase();
+                    devdlink_record_error('db_read', 'A database query failed after the scan finished (scan history pruning). The scan result is complete; pruning runs again after the next scan.', array('scan_id' => isset($job['scan_id']) ? (int) $job['scan_id'] : 0));
+                } else {
+                    // A query failed inside the stage and the stage did not report it itself: fail the stage
+                    // (phase and cursor kept, recorded once, retried) instead of carrying on over the gap.
+                    $job = devdlink_tick_db_error($job, 'db_read');
+                }
+            }
         }
         $job['next_tick_at'] = time() + (isset($job['tick_delay']) ? max(1, (int) $job['tick_delay']) : 1);
 
@@ -754,6 +782,7 @@ add_action('devdlink_run_job', 'devdlink_run_tick');
  */
 function devdlink_tick_db_error($job, $kind)
 {
+    devdlink_db_guard_rebase(); // the failure is handled here (kept phase, retry): the record and the job save below must not be refused for it
     $job['errors']     = isset($job['errors']) ? (int) $job['errors'] + 1 : 1;
     $job['tick_delay'] = 5;
     $job['message']    = __('Database error while scanning; retrying...', 'devdome-link-monitor');

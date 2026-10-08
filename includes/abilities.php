@@ -195,7 +195,7 @@ function devdlink_register_abilities()
             'category'            => 'devdome-link-monitor',
             'input_schema'        => $in,
             'output_schema'       => $out,
-            'execute_callback'    => $cb,
+            'execute_callback'    => function ($input = array()) use ($cb) { return devdlink_ability_guarded($cb, $input); }, // DESIGN.md 24
             'permission_callback' => $perm,
             'meta'                => devdlink_ability_meta($kind),
         ));
@@ -439,7 +439,7 @@ function devdlink_ability_get_links($input = array())
     $items = array();
     foreach ($res['rows'] as $r) {
         $lid = (int) $r['id'];
-        $items[] = devdlink_rest_format_link($r, isset($sources_map[$lid]) ? $sources_map[$lid] : array());
+        $items[] = devdlink_ability_redact_link(devdlink_rest_format_link($r, isset($sources_map[$lid]) ? $sources_map[$lid] : array()));
     }
     return array(
         'scan_id' => $scan_id, 'filter' => $filter, 'total' => (int) $res['total'], 'page' => $page,
@@ -454,7 +454,36 @@ function devdlink_ability_get_link($input = array())
     if (!$row) {
         return new WP_Error('devdlink_not_found', __('Link not found.', 'devdome-link-monitor'));
     }
-    return devdlink_rest_format_link($row);
+    return devdlink_ability_redact_link(devdlink_rest_format_link($row));
+}
+
+/**
+ * Agent output boundary (Codex 1.7.6 round 4): a stored link can carry a token, a password or an e-mail
+ * address in its URL, anchor, error text or redirect target; the agent answer masks them the same way the
+ * 404 abilities already mask referrers. The link id still names the row for every edit ability.
+ */
+function devdlink_ability_redact_link($item)
+{
+    if (!is_array($item)) {
+        return $item;
+    }
+    foreach (array('url', 'anchor', 'error_message', 'redirect_url') as $k) {
+        if (isset($item[$k]) && is_string($item[$k])) {
+            $item[$k] = devdlink_redact_secrets($item[$k]);
+        }
+    }
+    if (isset($item['sources']) && is_array($item['sources'])) {
+        foreach ($item['sources'] as $i => $src) {
+            if (is_array($src)) {
+                foreach ($src as $k => $v) {
+                    if (is_string($v)) {
+                        $item['sources'][$i][$k] = devdlink_redact_secrets($v);
+                    }
+                }
+            }
+        }
+    }
+    return $item;
 }
 
 function devdlink_ability_get_404s($input = array())
@@ -574,10 +603,10 @@ function devdlink_ability_export_links($input = array())
         foreach (isset($sources[$lid]) ? $sources[$lid] : array() as $s) {
             $titles[] = $s['title'];
         }
-        $out[] = array(
-            'url' => (string) $r['url'], 'status' => devdlink_status_label((string) $r['status'], ''), 'reason' => devdlink_error_class_label((string) $r['error_class']),
-            'http_code' => (int) $r['http_code'], 'anchor' => (string) $r['anchor_text'], 'found_in' => implode(' | ', array_unique($titles)),
-            'redirect_url' => (string) $r['redirect_url'], 'checked_at' => (string) $r['checked_at'],
+        $out[] = array( // agent output: secrets and e-mail addresses masked like list_links (Codex 1.7.6 round 5)
+            'url' => devdlink_redact_secrets((string) $r['url']), 'status' => devdlink_status_label((string) $r['status'], ''), 'reason' => devdlink_error_class_label((string) $r['error_class']),
+            'http_code' => (int) $r['http_code'], 'anchor' => devdlink_redact_secrets((string) $r['anchor_text']), 'found_in' => devdlink_redact_secrets(implode(' | ', array_unique($titles))),
+            'redirect_url' => devdlink_redact_secrets((string) $r['redirect_url']), 'checked_at' => (string) $r['checked_at'],
         );
     }
     return array('total' => count($out), 'columns' => array('url', 'status', 'reason', 'http_code', 'anchor', 'found_in', 'redirect_url', 'checked_at'), 'rows' => $out);
@@ -662,7 +691,7 @@ function devdlink_ability_recheck_link($input = array())
     if (is_wp_error($row)) {
         return $row;
     }
-    return devdlink_rest_format_link($row);
+    return devdlink_ability_redact_link(devdlink_rest_format_link($row));
 }
 
 function devdlink_ability_edit_url($input = array())
@@ -681,7 +710,7 @@ function devdlink_ability_edit_url($input = array())
         return $res;
     }
     $row = devdlink_rest_get_link_row($link_id);
-    return array('updated_posts' => (int) (isset($res['updated_posts']) ? $res['updated_posts'] : 0), 'link' => $row ? devdlink_rest_format_link($row) : null);
+    return array('updated_posts' => (int) (isset($res['updated_posts']) ? $res['updated_posts'] : 0), 'link' => $row ? devdlink_ability_redact_link(devdlink_rest_format_link($row)) : null);
 }
 
 function devdlink_ability_unlink($input = array())
@@ -768,7 +797,13 @@ function devdlink_ability_purge_404s($input = array())
     $table = $wpdb->prefix . 'devdlink_404s';
     // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- plugin table.
     $before = (int) $wpdb->get_var("SELECT COUNT(*) FROM {$table}");
-    devdlink_purge_404s();
+    if (devdlink_purge_404s() === false) {
+        $le = function_exists('devdlink_last_error') ? devdlink_last_error() : null;
+        $partial = is_array($le) && isset($le['context']['deleted_before']) && (int) $le['context']['deleted_before'] === 1;
+        return new WP_Error('devdlink_db_read', $partial
+            ? __('The sweep stopped after the retention deletes because a database read failed; the row-cap trim did not run. Try again later.', 'devdome-link-monitor')
+            : __('The sweep was skipped because a database read failed; nothing was deleted. Try again later.', 'devdome-link-monitor'));
+    }
     // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- plugin table.
     $after = (int) $wpdb->get_var("SELECT COUNT(*) FROM {$table}");
     return array('purged' => true, 'rows_before' => $before, 'rows_after' => $after);
@@ -778,21 +813,22 @@ function devdlink_ability_update_settings($input = array())
 {
     $input = is_array($input) ? $input : array();
     $has = function ($k) use ($input) { return array_key_exists($k, $input); };
+    $ok = true; // DESIGN.md 24.5: every write is read back; "updated" is said only when all of them landed
     if ($has('check_timeout')) {
-        devdlink_update_setting('check_timeout', max(3, min(30, (int) $input['check_timeout'])));
+        $ok = devdlink_update_setting('check_timeout', max(3, min(30, (int) $input['check_timeout']))) && $ok;
     }
     if ($has('scan_chunk_size')) {
-        devdlink_update_setting('scan_chunk_size', max(10, min(500, (int) $input['scan_chunk_size'])));
+        $ok = devdlink_update_setting('scan_chunk_size', max(10, min(500, (int) $input['scan_chunk_size']))) && $ok;
     }
     if ($has('check_batch_size')) {
-        devdlink_update_setting('check_batch_size', max(3, min(50, (int) $input['check_batch_size'])));
+        $ok = devdlink_update_setting('check_batch_size', max(3, min(50, (int) $input['check_batch_size']))) && $ok;
     }
     if ($has('user_agent')) {
         $ua = substr(sanitize_text_field((string) $input['user_agent']), 0, 255);
         if ($ua === '') {
             $ua = 'Mozilla/5.0 (compatible; DevDomeLinkMonitor/' . DEVDLINK_VERSION . '; +https://devdome.com)';
         }
-        devdlink_update_setting('user_agent', $ua);
+        $ok = devdlink_update_setting('user_agent', $ua) && $ok;
     }
     if ($has('excluded_domains')) {
         $hosts = array();
@@ -810,45 +846,50 @@ function devdlink_ability_update_settings($input = array())
                 $hosts[] = $line;
             }
         }
-        devdlink_update_setting('excluded_domains', $hosts);
+        $ok = devdlink_update_setting('excluded_domains', $hosts) && $ok;
     }
     if ($has('purge_days')) {
         $d = (int) $input['purge_days'];
         if (!in_array($d, array(30, 90, 180), true)) {
             return new WP_Error('devdlink_bad_input', __('purge_days must be 30, 90 or 180.', 'devdome-link-monitor'));
         }
-        devdlink_update_setting('purge_days', $d);
+        $ok = devdlink_update_setting('purge_days', $d) && $ok;
     }
     if ($has('referrer_mode')) {
         $m = sanitize_key((string) $input['referrer_mode']);
         if (!in_array($m, array('origin_path', 'origin', 'none'), true)) {
             return new WP_Error('devdlink_bad_input', __('referrer_mode must be origin_path, origin or none.', 'devdome-link-monitor'));
         }
-        devdlink_update_setting('referrer_mode', $m);
+        $ok = devdlink_update_setting('referrer_mode', $m) && $ok;
     }
     if ($has('store_user_agent')) {
-        devdlink_update_setting('store_user_agent', !empty($input['store_user_agent']) ? 1 : 0);
+        $ok = devdlink_update_setting('store_user_agent', !empty($input['store_user_agent']) ? 1 : 0) && $ok;
     }
     if ($has('scheduled_rescan')) {
         $s = sanitize_key((string) $input['scheduled_rescan']);
         if (!in_array($s, array('off', 'weekly', 'monthly'), true)) {
             return new WP_Error('devdlink_bad_input', __('scheduled_rescan must be off, weekly or monthly.', 'devdome-link-monitor'));
         }
-        devdlink_update_setting('scheduled_rescan', $s);
+        $ok = devdlink_update_setting('scheduled_rescan', $s) && $ok;
     }
     if ($has('email_new_broken')) {
         $want = !empty($input['email_new_broken']);
         if ($want && !devdlink_ability_account_connected()) {
             return new WP_Error('devdlink_needs_account', __('email_new_broken needs a connected DevDome account with an email address.', 'devdome-link-monitor'));
         }
-        devdlink_update_setting('email_new_broken', $want ? 1 : 0);
+        $ok = devdlink_update_setting('email_new_broken', $want ? 1 : 0) && $ok;
+    }
+    if (!$ok) {
+        return new WP_Error('devdlink_db_write', __('Some settings could not be saved to the database. Read the settings back and try again.', 'devdome-link-monitor'));
     }
     return array_merge(array('updated' => true), array_diff_key(devdlink_ability_get_settings(), array('classifier' => 1, 'account_connected' => 1)));
 }
 
 function devdlink_ability_clear_error($input = array())
 {
-    devdlink_clear_last_error();
+    if (!devdlink_clear_last_error()) {
+        return new WP_Error('devdlink_db_write', __('The error could not be cleared in the database.', 'devdome-link-monitor'));
+    }
     return array('cleared' => true);
 }
 

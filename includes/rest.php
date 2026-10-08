@@ -31,7 +31,7 @@ function devdlink_register_routes()
     // capability CONTEXT it belongs to. No GET route runs work or sends a request.
     register_rest_route($ns, '/start-scan', array(
         'methods'             => WP_REST_Server::CREATABLE,
-        'callback'            => 'devdlink_rest_start_scan',
+        'callback'            => devdlink_rest_guarded('devdlink_rest_start_scan'),
         'permission_callback' => 'devdlink_rest_permission_scan',
         'args'                => array(
             'mode' => array(
@@ -46,7 +46,7 @@ function devdlink_register_routes()
 
     register_rest_route($ns, '/scan-progress', array(
         'methods'             => WP_REST_Server::READABLE,
-        'callback'            => 'devdlink_rest_progress',
+        'callback'            => devdlink_rest_guarded('devdlink_rest_progress'),
         'permission_callback' => 'devdlink_rest_permission_view',
     ));
 
@@ -54,13 +54,13 @@ function devdlink_register_routes()
     // browser poll (or anything replaying the URL) drove the worker.
     register_rest_route($ns, '/scan-tick', array(
         'methods'             => WP_REST_Server::CREATABLE,
-        'callback'            => 'devdlink_rest_scan_tick',
+        'callback'            => devdlink_rest_guarded('devdlink_rest_scan_tick'),
         'permission_callback' => 'devdlink_rest_permission_tick',
     ));
 
     register_rest_route($ns, '/job-control', array(
         'methods'             => WP_REST_Server::CREATABLE,
-        'callback'            => 'devdlink_rest_job_control',
+        'callback'            => devdlink_rest_guarded('devdlink_rest_job_control'),
         'permission_callback' => 'devdlink_rest_permission_scan',
         'args'                => array(
             'action' => array(
@@ -75,7 +75,7 @@ function devdlink_register_routes()
 
     register_rest_route($ns, '/links', array(
         'methods'             => WP_REST_Server::READABLE,
-        'callback'            => 'devdlink_rest_links',
+        'callback'            => devdlink_rest_guarded('devdlink_rest_links'),
         'permission_callback' => 'devdlink_rest_permission_view',
         'args'                => array(
             'scan_id'  => devdlink_rest_arg_id(false),
@@ -94,14 +94,14 @@ function devdlink_register_routes()
 
     register_rest_route($ns, '/recheck-link', array(
         'methods'             => WP_REST_Server::CREATABLE,
-        'callback'            => 'devdlink_rest_recheck_link',
+        'callback'            => devdlink_rest_guarded('devdlink_rest_recheck_link'),
         'permission_callback' => 'devdlink_rest_permission_scan',
         'args'                => array('link_id' => devdlink_rest_arg_id()),
     ));
 
     register_rest_route($ns, '/edit-url', array(
         'methods'             => WP_REST_Server::CREATABLE,
-        'callback'            => 'devdlink_rest_edit_url',
+        'callback'            => devdlink_rest_guarded('devdlink_rest_edit_url'),
         'permission_callback' => 'devdlink_rest_permission_mutate',
         'args'                => array(
             'link_id' => devdlink_rest_arg_id(),
@@ -117,21 +117,21 @@ function devdlink_register_routes()
 
     register_rest_route($ns, '/unlink', array(
         'methods'             => WP_REST_Server::CREATABLE,
-        'callback'            => 'devdlink_rest_unlink',
+        'callback'            => devdlink_rest_guarded('devdlink_rest_unlink'),
         'permission_callback' => 'devdlink_rest_permission_mutate',
         'args'                => array('link_id' => devdlink_rest_arg_id()),
     ));
 
     register_rest_route($ns, '/dismiss', array(
         'methods'             => WP_REST_Server::CREATABLE,
-        'callback'            => 'devdlink_rest_dismiss',
+        'callback'            => devdlink_rest_guarded('devdlink_rest_dismiss'),
         'permission_callback' => 'devdlink_rest_permission_mutate',
         'args'                => array('link_id' => devdlink_rest_arg_id()),
     ));
 
     register_rest_route($ns, '/404s', array(
         'methods'             => WP_REST_Server::READABLE,
-        'callback'            => 'devdlink_rest_404s',
+        'callback'            => devdlink_rest_guarded('devdlink_rest_404s'),
         'permission_callback' => 'devdlink_rest_permission_data',
         'args'                => array(
             'page'         => array('type' => 'integer', 'default' => 1, 'minimum' => 1, 'maximum' => 100000, 'sanitize_callback' => 'absint', 'validate_callback' => 'rest_validate_request_arg'),
@@ -147,7 +147,7 @@ function devdlink_register_routes()
 
     register_rest_route($ns, '/404-suggest', array(
         'methods'             => 'POST',
-        'callback'            => 'devdlink_rest_404_suggest',
+        'callback'            => devdlink_rest_guarded('devdlink_rest_404_suggest'),
         'permission_callback' => 'devdlink_rest_permission_data',
         'args'                => array(
             'id' => array('type' => 'integer', 'required' => true, 'minimum' => 1, 'sanitize_callback' => 'absint', 'validate_callback' => 'rest_validate_request_arg'),
@@ -155,7 +155,7 @@ function devdlink_register_routes()
     ));
     register_rest_route($ns, '/404-action', array(
         'methods'             => WP_REST_Server::CREATABLE,
-        'callback'            => 'devdlink_rest_404_action',
+        'callback'            => devdlink_rest_guarded('devdlink_rest_404_action'),
         'permission_callback' => 'devdlink_rest_permission_mutate',
         'args'                => array(
             'id'     => devdlink_rest_arg_id(),

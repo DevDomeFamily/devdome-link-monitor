@@ -21,7 +21,7 @@ function devdlink_get_setting($name, $default = '')
     if (!isset($GLOBALS['devdlink_cache']) || !is_array($GLOBALS['devdlink_cache'])) {
         $GLOBALS['devdlink_cache'] = array();
         $table = devdlink_settings_table();
-        $wpdb->last_error = '';
+        devdlink_db_reset_error();
         // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- internal prefix table; whole-table read cached for the request in $GLOBALS.
         $rows = $wpdb->get_results("SELECT setting_name, setting_value FROM $table", ARRAY_A);
         if ((string) $wpdb->last_error !== '') {
@@ -52,12 +52,21 @@ function devdlink_get_setting($name, $default = '')
     return $value;
 }
 
-/** Write a setting (insert or update). Arrays are serialized. Invalidates the cache. */
+/**
+ * Write a setting (insert or update). Arrays are serialized. Invalidates the cache.
+ *
+ * DESIGN.md 24 / 24.5: refused inside a failed guard window (no write after a failed read), and true only
+ * when the row read back holds the value that was written. The job, the last error, the summary and every
+ * setting live in this table, so this one helper is the proof for all of them.
+ */
 function devdlink_update_setting($name, $value)
 {
     global $wpdb;
+    if (devdlink_db_guard_active()) {
+        return false;
+    }
     $table = devdlink_settings_table();
-    $stored = is_array($value) ? serialize($value) : $value;
+    $stored = is_array($value) ? serialize($value) : (string) $value; // phpcs:ignore WordPress.PHP.DiscouragedPHPFunctions.serialize_serialize -- own settings store format; read back with allowed_classes => false.
 
     // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- internal prefix table; values bound via prepare; settings table is not cacheable.
     $ok = $wpdb->query($wpdb->prepare(
@@ -70,7 +79,16 @@ function devdlink_update_setting($name, $value)
     unset($GLOBALS['devdlink_cache']);
     // false = the database refused the write. Callers that persist queue state must not
     // pretend it happened (an orphan running scan with no job would be the result).
-    return $ok !== false;
+    if ($ok === false) {
+        return false;
+    }
+    devdlink_db_reset_error();
+    // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- the proof: read the row that was just written, past the request cache.
+    $row = $wpdb->get_row($wpdb->prepare("SELECT setting_value FROM $table WHERE setting_name = %s LIMIT 1", $name), ARRAY_A);
+    if (devdlink_db_failed() || !is_array($row) || !array_key_exists('setting_value', $row)) {
+        return false; // a read that failed is not a landed write
+    }
+    return (string) $row['setting_value'] === $stored;
 }
 
 /** Convenience: read an array setting, always returning an array. */

@@ -1234,6 +1234,7 @@ function devdlink_edit_link_url($link_id, $new_url)
 
     if ($new_hash !== (string) $row->url_hash) {
         // The (scan_id, url_hash) key is unique — refuse an edit that would collide.
+        devdlink_db_reset_error();
         // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- internal links table uniqueness check; values bound via prepare.
         $dupe = (int) $wpdb->get_var($wpdb->prepare(
             "SELECT id FROM {$table} WHERE scan_id = %d AND url_hash = %s AND id != %d",
@@ -1241,6 +1242,10 @@ function devdlink_edit_link_url($link_id, $new_url)
             $new_hash,
             (int) $row->id
         ));
+        if (devdlink_db_failed()) {
+            // A failed read is not "no duplicate": nothing is rewritten over it (DESIGN.md 24, Codex 1.7.6 round 3).
+            return new WP_Error('devdlink_db_read', __('The link record could not be checked in the database. Nothing was changed; try again.', 'devdome-link-monitor'));
+        }
         if ($dupe) {
             return new WP_Error('devdlink_duplicate', __('That URL is already tracked in this scan.', 'devdome-link-monitor'));
         }
@@ -1304,6 +1309,7 @@ function devdlink_edit_link_url($link_id, $new_url)
     if ($written === false) {
         // Content is already rewritten; the tracked row is now stale. Say so and ask for a
         // rescan instead of answering "ok" over an inconsistent state.
+        devdlink_db_guard_rebase(); // this step reports the failure itself: its recovery writes (audit row, rescan flag) are proved writes and must land
         devdlink_record_mutation('edit_url', (int) $row->id, $post_ids, (string) $row->url, $new_url, 'inconsistent', 'content updated, links row write failed');
         devdlink_update_setting('rescan_needed', 1);
         return new WP_Error('devdlink_db_write', __('The content was updated but the tracked link record could not be saved. Run a scan to resync the list.', 'devdome-link-monitor'));
@@ -1426,12 +1432,22 @@ function devdlink_unlink($link_id)
     // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- internal occurrence rows for this link.
     $deleted = $wpdb->delete($sources_t, array('link_id' => (int) $row->id, 'usage_type' => 'href'), array('%d', '%s'));
     if ($deleted === false) {
+        devdlink_db_guard_rebase(); // this step reports the failure itself: its recovery writes (audit row, rescan flag) are proved writes and must land
         devdlink_record_mutation('unlink', (int) $row->id, $post_ids, (string) $row->url, '', 'inconsistent', 'content updated, occurrence rows write failed');
         devdlink_update_setting('rescan_needed', 1);
         return new WP_Error('devdlink_db_write', __('The content was updated but the tracked link record could not be saved. Run a scan to resync the list.', 'devdome-link-monitor'));
     }
+    devdlink_db_reset_error();
     // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- internal occurrence rows for this link.
     $remaining_types = $wpdb->get_col($wpdb->prepare("SELECT DISTINCT usage_type FROM {$sources_t} WHERE link_id = %d", (int) $row->id));
+    if (devdlink_db_failed()) {
+        // A failed read is not "nothing else uses this URL": an <img> use may still be published, so the row
+        // is NOT dismissed (DESIGN.md 24, Codex 1.7.6 round 1). The content change stands; a scan resyncs the record.
+        devdlink_db_guard_rebase(); // this step reports the failure itself: its recovery writes (audit row, rescan flag) are proved writes and must land
+        devdlink_record_mutation('unlink', (int) $row->id, $post_ids, (string) $row->url, '', 'inconsistent', 'content updated, remaining-usage read failed');
+        devdlink_update_setting('rescan_needed', 1);
+        return new WP_Error('devdlink_db_read', __('The content was updated but the tracked link record could not be checked. Run a scan to resync the list.', 'devdome-link-monitor'));
+    }
     $remaining_types = array_values(array_filter(array_map('strval', (array) $remaining_types)));
     if ($remaining_types) {
         // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- internal links table type update.
@@ -1444,6 +1460,7 @@ function devdlink_unlink($link_id)
         $outcome = $updated_posts . ' post(s) updated';
     }
     if ($written === false) {
+        devdlink_db_guard_rebase(); // this step reports the failure itself: its recovery writes (audit row, rescan flag) are proved writes and must land
         devdlink_record_mutation('unlink', (int) $row->id, $post_ids, (string) $row->url, '', 'inconsistent', 'content updated, links row write failed');
         devdlink_update_setting('rescan_needed', 1);
         return new WP_Error('devdlink_db_write', __('The content was updated but the tracked link record could not be saved. Run a scan to resync the list.', 'devdome-link-monitor'));

@@ -3,7 +3,7 @@
 Plugin Name: DevDome Link Monitor
 Plugin URI: https://devdome.com/
 Description: Find broken links and monitor 404s with a user-agent bot/human split. Part of the DevDome suite.
-Version: 1.7.5
+Version: 1.7.6
 Author: DevDome
 Author URI: https://devdome.com
 Text Domain: devdome-link-monitor
@@ -23,7 +23,7 @@ if (file_exists(__DIR__ . '/wporg-build.php')) {
     require __DIR__ . '/wporg-build.php';
 }
 
-define('DEVDLINK_VERSION', '1.7.5');
+define('DEVDLINK_VERSION', '1.7.6');
 define('DEVDLINK_DIR', plugin_dir_path(__FILE__));
 define('DEVDLINK_URL', plugin_dir_url(__FILE__));
 define('DEVDLINK_FILE', __FILE__);
@@ -34,6 +34,8 @@ define('DEVDLINK_PAGE', 'devdome-link-monitor');
 // contract and shared cron. Loaded FIRST, above every other require.
 require_once DEVDLINK_DIR . 'lib/devdome-core/loader.php';
 
+require_once DEVDLINK_DIR . 'includes/db-guard.php';
+add_filter('query', 'devdlink_db_guard_record', 1); // DESIGN.md 24: every failed query is recorded before wpdb clears it
 require_once DEVDLINK_DIR . 'includes/settings.php';
 require_once DEVDLINK_DIR . 'includes/install.php';
 require_once DEVDLINK_DIR . 'includes/helpers.php';

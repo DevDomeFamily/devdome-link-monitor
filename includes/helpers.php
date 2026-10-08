@@ -474,22 +474,7 @@ function devdlink_is_internal($url)
 }
 
 /** Public post types the scanner walks (attachments excluded). */
-/**
- * $wpdb returns the same empty result for "no rows" and "the query failed"; only last_error
- * tells them apart. Reset it before a read that decides queue progress, check it after.
- */
-function devdlink_db_reset_error()
-{
-    global $wpdb;
-    if (isset($wpdb)) {
-        $wpdb->last_error = '';
-    }
-}
-function devdlink_db_failed()
-{
-    global $wpdb;
-    return isset($wpdb->last_error) && (string) $wpdb->last_error !== '';
-}
+/* devdlink_db_reset_error() / devdlink_db_failed() live in includes/db-guard.php since 1.7.6 (DESIGN.md 24). */
 /** Did the last settings-table load fail? (set by devdlink_get_setting) */
 function devdlink_settings_read_failed()
 {
@@ -604,49 +589,89 @@ function devdlink_purge_404s()
     global $wpdb;
     $fof = $wpdb->prefix . 'devdlink_404s';
 
-    $days = devdlink_get_int('purge_days', 90);
-    if (!in_array($days, array(30, 90, 180), true)) {
-        $days = 90;
-    }
-    // Active rows: the chosen retention window.
-    // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- internal prefix table; interval bound via prepare; retention sweep is a direct delete by design.
-    $wpdb->query($wpdb->prepare("DELETE FROM {$fof} WHERE ignored = 0 AND last_seen < DATE_SUB(NOW(), INTERVAL %d DAY)", $days));
+    // DESIGN.md 24: a sweep must never delete with a DEFAULT window because the settings read failed (a site on
+    // 180 days would lose its 90 to 180 day old rows). Every read that feeds a DELETE is checked first; a failed
+    // one skips the whole sweep (nothing deleted, recorded once, the daily event runs it again).
+    devdlink_db_guard_begin();
+    try {
+        $days = devdlink_get_int('purge_days', 90);
+        if (devdlink_settings_read_failed() || devdlink_db_guard_failed()) {
+            return devdlink_purge_404s_refused('purge_days');
+        }
+        if (!in_array($days, array(30, 90, 180), true)) {
+            $days = 90;
+        }
+        // Active rows: the chosen retention window.
+        // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- internal prefix table; interval bound via prepare; retention sweep is a direct delete by design.
+        $wpdb->query($wpdb->prepare("DELETE FROM {$fof} WHERE ignored = 0 AND last_seen < DATE_SUB(NOW(), INTERVAL %d DAY)", $days));
 
-    // Ignored rows: a longer, documented window of their own — never unbounded.
-    // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- internal prefix table; interval bound via prepare.
-    $wpdb->query($wpdb->prepare("DELETE FROM {$fof} WHERE ignored = 1 AND last_seen < DATE_SUB(NOW(), INTERVAL %d DAY)", devdlink_ignored_days()));
+        // Ignored rows: a longer, documented window of their own — never unbounded.
+        // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- internal prefix table; interval bound via prepare.
+        $wpdb->query($wpdb->prepare("DELETE FROM {$fof} WHERE ignored = 1 AND last_seen < DATE_SUB(NOW(), INTERVAL %d DAY)", devdlink_ignored_days()));
 
-    // ...and their own row ceiling (oldest first), so "ignore everything" cannot grow the table.
-    $ignored_cap = devdlink_ignored_cap();
-    // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- internal prefix table, constant SQL.
-    $ignored_count = (int) $wpdb->get_var("SELECT COUNT(*) FROM {$fof} WHERE ignored = 1");
-    if ($ignored_count > $ignored_cap) {
+        // ...and their own row ceiling (oldest first), so "ignore everything" cannot grow the table.
+        $ignored_cap = devdlink_ignored_cap();
+        // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- internal prefix table, constant SQL.
+        $ignored_count = (int) $wpdb->get_var("SELECT COUNT(*) FROM {$fof} WHERE ignored = 1");
+        if (devdlink_db_guard_failed()) {
+            return devdlink_purge_404s_refused('ignored_count');
+        }
+        if ($ignored_count > $ignored_cap) {
         // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- internal prefix table; limit bound via prepare.
-        $wpdb->query($wpdb->prepare(
-            "DELETE FROM {$fof} WHERE id IN (
-                SELECT id FROM (SELECT id FROM {$fof} WHERE ignored = 1 ORDER BY last_seen ASC, id ASC LIMIT %d) x
-            )",
-            $ignored_count - $ignored_cap
-        ));
-    }
+            $wpdb->query($wpdb->prepare(
+                "DELETE FROM {$fof} WHERE id IN (
+                    SELECT id FROM (SELECT id FROM {$fof} WHERE ignored = 1 ORDER BY last_seen ASC, id ASC LIMIT %d) x
+                )",
+                $ignored_count - $ignored_cap
+            ));
+        }
 
-    $cap = max(100, devdlink_get_int('fof_max_rows', 5000));
-    // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- internal prefix table, constant SQL; row-cap check on a sweep.
-    $count = (int) $wpdb->get_var("SELECT COUNT(*) FROM {$fof}");
-    if ($count > $cap) {
-        // Ignored rows go LAST when trimming to the hard cap.
-        // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- internal prefix table; limit bound via prepare; trims the oldest rows beyond the hard cap.
-        $wpdb->query($wpdb->prepare(
-            "DELETE FROM {$fof} WHERE id IN (
-                SELECT id FROM (SELECT id FROM {$fof} ORDER BY ignored ASC, last_seen ASC, id ASC LIMIT %d) x
-            )",
-            $count - $cap
-        ));
-    }
+        $cap = max(100, devdlink_get_int('fof_max_rows', 5000));
+        if (devdlink_settings_read_failed() || devdlink_db_guard_failed()) {
+            return devdlink_purge_404s_refused('fof_max_rows');
+        }
+        // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- internal prefix table, constant SQL; row-cap check on a sweep.
+        $count = (int) $wpdb->get_var("SELECT COUNT(*) FROM {$fof}");
+        if (devdlink_db_guard_failed()) {
+            return devdlink_purge_404s_refused('count');
+        }
+        if ($count > $cap) {
+            // Ignored rows go LAST when trimming to the hard cap.
+            // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- internal prefix table; limit bound via prepare; trims the oldest rows beyond the hard cap.
+            $wpdb->query($wpdb->prepare(
+                "DELETE FROM {$fof} WHERE id IN (
+                    SELECT id FROM (SELECT id FROM {$fof} ORDER BY ignored ASC, last_seen ASC, id ASC LIMIT %d) x
+                )",
+                $count - $cap
+            ));
+        }
 
-    devdlink_refresh_summary();
+        devdlink_refresh_summary();
+        return true;
+    } finally {
+        devdlink_db_guard_end();
+    }
 }
 add_action('devdlink_purge_sweep', 'devdlink_purge_404s');
+
+/**
+ * The sweep stops here: the failure is this step's own report, so the record is not refused for it. The first read
+ * happens before any DELETE ("skipped, nothing deleted"); the later ones after the retention DELETEs ran ("stopped,
+ * the cap trim did not run"), and the message says which (Codex 1.7.6 round 3). @return false
+ */
+function devdlink_purge_404s_refused($read)
+{
+    devdlink_db_guard_rebase();
+    $before_delete = ($read === 'purge_days');
+    devdlink_record_error(
+        'purge_db_read',
+        $before_delete
+            ? 'The 404 log sweep was skipped because a database read failed (' . $read . '); nothing was deleted. It runs again on the next daily sweep.'
+            : 'The 404 log sweep stopped because a database read failed (' . $read . ') after the retention deletes ran; the row-cap trim did not run. It runs again on the next daily sweep.',
+        array('read' => (string) $read, 'deleted_before' => $before_delete ? 0 : 1)
+    );
+    return false;
+}
 
 /**
  * Daily cron: kick a background scan on the chosen weekly/monthly cadence.

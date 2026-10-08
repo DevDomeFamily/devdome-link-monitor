@@ -357,7 +357,7 @@ function devdlink_maybe_upgrade()
             // reaching a new schema) must leave the site with its cron events too; schema 6
             // exists so sites provisioned lazily before 1.4.13 pass through here once more.
             devdlink_schedule_events();
-            update_option('devdlink_schema', DEVDLINK_SCHEMA, false);
+            devdlink_option_write('devdlink_schema', DEVDLINK_SCHEMA); // proved write (DESIGN.md 24.5): an unproved stamp reruns the idempotent upgrade next request
         }
         // else: more chunks left — the next request resumes from the same recorded version.
     } finally {
@@ -381,7 +381,7 @@ function devdlink_activate_site()
     // batches and returns false when rows remain, in which case devdlink_maybe_upgrade()
     // continues it on later requests until it completes.
     if (devdlink_run_migrations((int) get_option('devdlink_schema', 0))) {
-        update_option('devdlink_schema', DEVDLINK_SCHEMA, false);
+        devdlink_option_write('devdlink_schema', DEVDLINK_SCHEMA); // proved write (DESIGN.md 24.5): an unproved stamp reruns the idempotent upgrade next request
     }
     devdlink_schedule_events();
 }

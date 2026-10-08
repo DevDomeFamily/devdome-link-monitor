@@ -540,6 +540,9 @@ function devdlink_inline_js()
     });
     var hash = (location.hash || '').replace('#', '');
     if (hash) { devdlink_show_tab(hash); }
+    // DESIGN.md 24: the database-guard banner is printed after the page; show it first.
+    var gb = document.getElementById('devdlink-guard-banner'), app = document.querySelector('.dd-app');
+    if (gb && app) { app.insertBefore(gb, app.firstChild); }
 })();
 JS;
 }
@@ -553,22 +556,24 @@ function devdlink_handle_settings_save()
         return;
     }
     check_admin_referer('devdlink_settings', '_lmsn');
+    devdlink_db_guard_begin(); // DESIGN.md 24: the redirect below means saved only when every write landed and no query failed
+    $ok = true;
 
     $timeout = isset($_POST['lm_check_timeout']) ? (int) $_POST['lm_check_timeout'] : 10;
-    devdlink_update_setting('check_timeout', max(3, min(30, $timeout)));
+    $ok = devdlink_update_setting('check_timeout', max(3, min(30, $timeout))) && $ok;
 
     $chunk = isset($_POST['lm_scan_chunk_size']) ? (int) $_POST['lm_scan_chunk_size'] : 50;
-    devdlink_update_setting('scan_chunk_size', max(10, min(500, $chunk)));
+    $ok = devdlink_update_setting('scan_chunk_size', max(10, min(500, $chunk))) && $ok;
 
     $batch = isset($_POST['lm_check_batch_size']) ? (int) $_POST['lm_check_batch_size'] : 15;
-    devdlink_update_setting('check_batch_size', max(3, min(50, $batch)));
+    $ok = devdlink_update_setting('check_batch_size', max(3, min(50, $batch))) && $ok;
 
     $ua = isset($_POST['lm_user_agent']) ? sanitize_text_field(wp_unslash($_POST['lm_user_agent'])) : '';
     $ua = substr($ua, 0, 255);
     if ($ua === '') {
         $ua = 'Mozilla/5.0 (compatible; DevDomeLinkMonitor/' . DEVDLINK_VERSION . '; +https://devdome.com)';
     }
-    devdlink_update_setting('user_agent', $ua);
+    $ok = devdlink_update_setting('user_agent', $ua) && $ok;
 
     $excluded_raw = isset($_POST['lm_excluded_domains']) ? sanitize_textarea_field(wp_unslash($_POST['lm_excluded_domains'])) : '';
     $excluded = array();
@@ -587,25 +592,33 @@ function devdlink_handle_settings_save()
             $excluded[] = $line;
         }
     }
-    devdlink_update_setting('excluded_domains', array_values(array_unique($excluded)));
+    $ok = devdlink_update_setting('excluded_domains', array_values(array_unique($excluded))) && $ok;
 
     $purge = isset($_POST['lm_purge_days']) ? (int) $_POST['lm_purge_days'] : 90;
-    devdlink_update_setting('purge_days', in_array($purge, array(30, 90, 180), true) ? $purge : 90);
+    $ok = devdlink_update_setting('purge_days', in_array($purge, array(30, 90, 180), true) ? $purge : 90) && $ok;
 
     // Privacy: how much of a referrer may be stored (a query string never is) and whether the
     // user-agent string is kept at all.
     $ref_mode = isset($_POST['lm_referrer_mode']) ? sanitize_key(wp_unslash($_POST['lm_referrer_mode'])) : 'origin_path';
-    devdlink_update_setting('referrer_mode', in_array($ref_mode, array('origin_path', 'origin', 'none'), true) ? $ref_mode : 'origin_path');
-    devdlink_update_setting('store_user_agent', empty($_POST['lm_store_user_agent']) ? 0 : 1);
+    $ok = devdlink_update_setting('referrer_mode', in_array($ref_mode, array('origin_path', 'origin', 'none'), true) ? $ref_mode : 'origin_path') && $ok;
+    $ok = devdlink_update_setting('store_user_agent', empty($_POST['lm_store_user_agent']) ? 0 : 1) && $ok;
 
     $sched = isset($_POST['lm_scheduled_rescan']) ? sanitize_key(wp_unslash($_POST['lm_scheduled_rescan'])) : 'off';
-    devdlink_update_setting('scheduled_rescan', in_array($sched, array('off', 'weekly', 'monthly'), true) ? $sched : 'off');
+    $ok = devdlink_update_setting('scheduled_rescan', in_array($sched, array('off', 'weekly', 'monthly'), true) ? $sched : 'off') && $ok;
 
     // Email summaries: only a connected DevDome account can turn them on, and they go to
     // that account's email only (spam-complaint guard: no free-typed recipient anywhere).
     $conn = function_exists('devdcorev1_connection_state') ? devdcorev1_connection_state() : array('ok' => 0);
-    devdlink_update_setting('email_new_broken', (!empty($conn['ok']) && !empty($_POST['lm_email_new_broken'])) ? 1 : 0);
+    $ok = devdlink_update_setting('email_new_broken', (!empty($conn['ok']) && !empty($_POST['lm_email_new_broken'])) ? 1 : 0) && $ok;
 
+    if (devdlink_db_guard_failed()) {
+        wp_die(esc_html(devdlink_db_guard_message()));
+    }
+    devdlink_db_guard_end();
+    if (!$ok) {
+        // DESIGN.md 24.5: a write that was not read back is not "saved".
+        wp_die(esc_html__('Some settings could not be saved to the database. Reload the page and check the current values before trying again.', 'devdome-link-monitor'));
+    }
     wp_safe_redirect(add_query_arg(array('page' => DEVDLINK_PAGE, 'lm_tab' => 'settings', 'lm_saved' => '1'), admin_url('admin.php')));
     exit;
 }
@@ -618,8 +631,14 @@ function devdlink_handle_clear_error()
         return;
     }
     check_admin_referer('devdlink_clear_error', '_lmerr');
-    if (function_exists('devdlink_clear_last_error')) {
-        devdlink_clear_last_error();
+    devdlink_db_guard_begin(); // DESIGN.md 24
+    $ok = function_exists('devdlink_clear_last_error') ? devdlink_clear_last_error() : false;
+    if (devdlink_db_guard_failed()) {
+        wp_die(esc_html(devdlink_db_guard_message()));
+    }
+    devdlink_db_guard_end();
+    if (!$ok) {
+        wp_die(esc_html__('The error could not be cleared in the database. Reload the page and try again.', 'devdome-link-monitor'));
     }
     wp_safe_redirect(add_query_arg(array('page' => DEVDLINK_PAGE, 'lm_tab' => 'overview'), admin_url('admin.php')));
     exit;
@@ -674,6 +693,7 @@ function devdlink_render_page()
     if (!in_array($tab, array('overview', 'links', 'fof', 'settings'), true)) {
         $tab = 'overview';
     }
+    devdlink_db_guard_begin(); // DESIGN.md 24: a page built over a failed query says so (banner printed after the page, the inline script lifts it to the top)
     $s = devdlink_hub_summary();
     ?>
     <div class="dd-app min-h-screen bg-gray-50 text-[#3c434a] font-sans text-[13px]">
@@ -731,6 +751,10 @@ function devdlink_render_page()
         </main>
     </div>
     <?php
+    if (devdlink_db_guard_failed()) : ?>
+        <div class="dd-banner dd-banner-error" id="devdlink-guard-banner" style="margin:16px 0;"><?php esc_html_e('A database query failed while this page was built, so what it shows may be incomplete or stale. Reload the page; if it keeps happening, check the database with your host.', 'devdome-link-monitor'); ?></div>
+    <?php endif;
+    devdlink_db_guard_end();
 }
 
 /* ----------------------------- dashboard tab ---------------------------- */
@@ -1289,6 +1313,7 @@ function devdlink_handle_export_links()
         return;
     }
     check_admin_referer('devdlink_export_links', '_lmexl');
+    devdlink_db_guard_begin(); // DESIGN.md 24: a failed read is not the end of the list; the file says so
 
     global $wpdb;
     $links   = $wpdb->prefix . 'devdlink_links';
@@ -1318,6 +1343,10 @@ function devdlink_handle_export_links()
             $last,
             500
         ), ARRAY_A);
+        if (devdlink_db_guard_failed()) {
+            fputcsv($out, array(devdlink_db_guard_message()));
+            break;
+        }
         if (!$rows) {
             break;
         }
@@ -1337,6 +1366,10 @@ function devdlink_handle_export_links()
             ));
         }
     } while (count($rows) === 500);
+    if (devdlink_db_guard_failed()) {
+        fputcsv($out, array(devdlink_db_guard_message())); // the page lookups of the last chunk
+    }
+    devdlink_db_guard_end();
     // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fclose
     fclose($out);
     exit;

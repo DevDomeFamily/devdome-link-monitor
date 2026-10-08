@@ -357,6 +357,7 @@ function devdlink_handle_export_404()
         return;
     }
     check_admin_referer('devdlink_export_404', '_lmexp');
+    devdlink_db_guard_begin(); // DESIGN.md 24: a failed read is not the end of the list; the file says so
 
     global $wpdb;
     $table = $wpdb->prefix . 'devdlink_404s';
@@ -380,6 +381,10 @@ function devdlink_handle_export_404()
             $last,
             500
         ), ARRAY_A);
+        if (devdlink_db_guard_failed()) {
+            fputcsv($out, array(devdlink_db_guard_message()));
+            break;
+        }
         if (!$rows) {
             break;
         }
@@ -399,6 +404,7 @@ function devdlink_handle_export_404()
             ));
         }
     } while (count($rows) === 500);
+    devdlink_db_guard_end();
 
     exit;
 }
