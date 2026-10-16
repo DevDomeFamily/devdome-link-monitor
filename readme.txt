@@ -4,7 +4,7 @@ Tags: broken link checker, dead link checker, external link checker, broken link
 Requires at least: 6.0
 Tested up to: 7.1
 Requires PHP: 7.4
-Stable tag: 1.7.6
+Stable tag: 1.7.7
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -139,6 +139,8 @@ The bundled shared library also references endpoints that are never contacted by
 
 * `https://api.devdome.com/bot-protection/list`, `https://api.devdome.com/bot-protection/asns` and `https://api.devdome.com/bot-protection/drop`: the shared library's detection-list sync. On this WordPress.org build these endpoints are NEVER contacted - the sync is disabled in code, connected or not. The 404 monitor's bot/human split always works from the plugin's built-in user-agent patterns.
 
+**Error reports (`devdome.com`), only when you press "Report this error" on an error message.** The plugin sends the error text, the plugin, bundled library, WordPress and PHP versions, whether the site is a multisite, the site locale, the screen you were on, your site address, the generated site ID, your DevDome account ID if the site is connected, and your admin e-mail (so support can reply) to `https://devdome.com/api/plugin/error-report`. No scanned links, 404 records or visitor data are included. Nothing is sent unless you press the button.
+
 == Privacy ==
 
 * The 404 monitor stores, in your own database only: the requested path with the query string removed, hit counts, the last referrer and (unless you turn it off) the last user agent per path. **No IP addresses are stored and no cookie is set.**
@@ -222,6 +224,13 @@ You can request suggestions matched against existing post and page slugs. Use th
 
 == Changelog ==
 
+= 1.7.7 =
+
+* A dismissible note at the top of the settings page mentions the free DevDome Analytics plugin, with a button that opens the plugin installer (or the Analytics screen when it is already active). Dismiss hides it for good.
+* Shared DevDome library 1.7.13: uninstalling the last DevDome plugin also removes the note's dismissal, the update-repair records and the per-user "Report a bug" flag; the visitor-beacon flood guard keeps one short-lived record per address and clears its expired ones itself, and behind Cloudflare it counts per visitor instead of per Cloudflare address.
+* External services lists the "Report this error" button and what it sends.
+* Deleting the plugin also removes the cached update-check answer it kept in the database.
+
 = 1.7.6 =
 
 * Agent answers for the link list, a single link, the link export, a recheck and an address edit now mask tokens, passwords and e-mail addresses found in a stored URL, anchor, error text or redirect target, as the 404 answers already did.
@@ -287,3 +296,11 @@ You can request suggestions matched against existing post and page slugs. Use th
 * Scans run in bounded chunks and finish on their own, with a closed browser and without visitors, and recover from an interrupted finish.
 * Optional email summary of newly broken links, sent by DevDome to the connected account email, counts only.
 * Outbound checks refuse private and reserved addresses and pin the resolved address to the connection; requires the cURL extension.
+
+== Upgrade Notice ==
+
+= 1.7.7 =
+Housekeeping release. Scans, links and the screen are unchanged.
+
+= 1.7.6 =
+Database guard on every action, agent answers mask secrets and e-mail addresses, shared DevDome library 1.7.12. Scans and settings are unaffected.
