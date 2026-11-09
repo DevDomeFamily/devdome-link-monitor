@@ -451,13 +451,33 @@ function devdlink_rest_link_sources($link_ids)
         }
         $title = get_the_title($pid);
         $pto   = get_post_type_object((string) get_post_type($pid));
+        $u     = devdlink_usage_decode(isset($r['usage_type']) ? (string) $r['usage_type'] : 'href');
+        $title = $title !== '' ? $title : ('#' . $pid);
+        $edit  = (string) get_edit_post_link($pid, 'raw');
+        $view  = (string) get_permalink($pid);
+        $type  = ($pto && isset($pto->labels->singular_name)) ? (string) $pto->labels->singular_name : ucfirst((string) get_post_type($pid));
+        // Where it was found (1.7.8): a comment on the post, one of its custom fields, or a menu custom link.
+        if ($u['where'] === 'comment') {
+            $title .= ' (' . __('comment', 'devdome-link-monitor') . ')';
+            $edit   = admin_url('edit-comments.php?p=' . $pid);
+            $type   = __('Comment', 'devdome-link-monitor');
+        } elseif ($u['where'] === 'meta') {
+            $title .= ' (' . __('custom field', 'devdome-link-monitor') . ')';
+            $type   = __('Custom field', 'devdome-link-monitor');
+        } elseif ($u['where'] === 'menu') {
+            $title  = ($title === ('#' . $pid) ? __('Menu item', 'devdome-link-monitor') : $title) . ' (' . __('menu', 'devdome-link-monitor') . ')';
+            $edit   = admin_url('nav-menus.php');
+            $view   = '';
+            $type   = __('Menu item', 'devdome-link-monitor');
+        }
         $map[$lid][] = array(
             'post_id'  => $pid,
-            'title'    => $title !== '' ? $title : ('#' . $pid),
-            'edit_url' => (string) get_edit_post_link($pid, 'raw'),
-            'view_url' => (string) get_permalink($pid),
-            'type'     => ($pto && isset($pto->labels->singular_name)) ? (string) $pto->labels->singular_name : ucfirst((string) get_post_type($pid)),
-            'usage'    => (isset($r['usage_type']) && $r['usage_type'] === 'img') ? 'img' : 'href',
+            'title'    => $title,
+            'edit_url' => $edit,
+            'view_url' => $view,
+            'type'     => $type,
+            'where'    => $u['where'],
+            'usage'    => $u['type'],
             'anchor'   => isset($r['anchor_text']) ? (string) $r['anchor_text'] : '',
             'occurrences' => isset($r['occurrences']) ? max(1, (int) $r['occurrences']) : 1,
         );

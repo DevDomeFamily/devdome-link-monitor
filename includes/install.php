@@ -141,6 +141,16 @@ function devdlink_default_settings()
         'strike_gap_seconds' => 15,    // minimum separation between the two failing observations (5s floor)
         'user_agent'       => 'Mozilla/5.0 (compatible; DevDomeLinkMonitor/' . DEVDLINK_VERSION . '; +https://devdome.com)',
         'excluded_domains' => array(), // hosts skipped at extract time
+        // extra sources (1.7.8), all off until the owner turns them on
+        'scan_comments'      => 0,
+        'scan_custom_fields' => 0,
+        'scan_menus'         => 0,
+        // broken links on the public site (1.7.8): output-only attributes, nothing written to content
+        'front_nofollow_broken'  => 0,
+        'front_highlight_broken' => 0,
+        // 404 alert (1.7.8): a connected account is mailed when a path reaches the hot threshold
+        'alert_404'         => 0,
+        'alert_404_last_at' => 0,
         // 404 log retention + privacy
         'purge_days'       => 90,      // allowlist 30 | 90 | 180
         'fof_max_rows'     => 5000,    // hard row cap on the 404 table
@@ -395,6 +405,10 @@ function devdlink_activate_site()
  */
 function devdlink_activate($network_wide = false)
 {
+    // First activation only: the next admin page load opens this plugin's screen (never network-wide, never WP-CLI).
+    if (empty($network_wide) && !(defined('WP_CLI') && WP_CLI)) {
+        set_transient('devdlink_activation_redirect', 1, 60);
+    }
     if ($network_wide && is_multisite()) {
         $sites = get_sites(array('fields' => 'ids', 'number' => 200));
         foreach ($sites as $blog_id) {

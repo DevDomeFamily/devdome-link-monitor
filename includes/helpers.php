@@ -504,6 +504,7 @@ function devdlink_error_classes()
         'http_5xx',  // server error, transient until proven otherwise
         'auth',      // 401 — access restricted, NOT broken
         'ratelimit', // 429 — rate limited, NOT broken
+        'unavailable', // 503 — unavailable right now, or a storefront's standing answer to non-browsers, NOT broken
         'antibot',   // 403 after a GET, or 999
         'transport', // no safe transport for this target (no cURL, or an HTTP proxy): not verified
         'dns',       // the name did not resolve
@@ -524,6 +525,7 @@ function devdlink_error_class_label($class)
         'http_5xx'  => __('Server error', 'devdome-link-monitor'),
         'auth'      => __('Access restricted (401)', 'devdome-link-monitor'),
         'ratelimit' => __('Rate limited (429)', 'devdome-link-monitor'),
+        'unavailable' => __('Unavailable (503)', 'devdome-link-monitor'),
         'antibot'   => __('Bot protection', 'devdome-link-monitor'),
         'transport' => __('Not verified: no safe transport for this target (cURL missing, or an HTTP proxy)', 'devdome-link-monitor'),
         'dns'       => __('Host did not resolve', 'devdome-link-monitor'),

@@ -192,9 +192,10 @@ function devdlink_inline_css()
 .dd-app .lm-ov-cards .dd-sec-head { margin-bottom:1rem; }
 .dd-app .lm-ov-link { margin-left:auto; font-size:12px; font-weight:600; color:#4f46e5; text-decoration:none; white-space:nowrap; }
 .dd-app .lm-ov-link:hover { color:#4338ca; }
-.dd-app .lm-ov-stats { grid-template-columns:repeat(auto-fit,minmax(110px,1fr)); gap:10px; }
-.dd-app .lm-ov-stats .dd-stat { padding:12px 14px; }
-.dd-app .lm-ov-stats .dd-stat-num { font-size:22px; }
+.dd-app .lm-ov-stats { grid-template-columns:repeat(auto-fit,minmax(110px,1fr)); }
+/* DESIGN.md 32: hero number tiles, ONE size in every plugin (Backup & Migration 1.0.1 = the reference, owner 5 Nov 2026). */
+.dd-app .dd-stats { gap:16px; } .dd-app .dd-stats .dd-stat { padding:14px 12px; } .dd-app .dd-stats .dd-stat-num { font-size:24px; line-height:24px; font-weight:700; }
+.dd-app .dd-stats .dd-stat-lbl { font-size:12px; line-height:16px; margin-top:6px; color:#374151; } .dd-app .dd-stats .dd-stat-sub { font-size:11px; line-height:1.5; margin-top:2px; color:#374151; }
 .dd-app .lm-bottom { display:grid; grid-template-columns:repeat(auto-fit,minmax(280px,1fr)); gap:16px; }
 /* Trend chart = DESIGN.md section 17 (.dd-trend): stacked good/bad columns + the Analytics dashboard tooltip. */
 .dd-app .dd-trend { position:relative; padding-top:90px; } /* headroom: the tooltip sits above the column, never over the card title */
@@ -594,6 +595,14 @@ function devdlink_handle_settings_save()
     }
     $ok = devdlink_update_setting('excluded_domains', array_values(array_unique($excluded))) && $ok;
 
+    // Extra sources and the public-site marks (1.7.8): plain switches.
+    foreach (array('scan_comments', 'scan_custom_fields', 'scan_menus', 'front_nofollow_broken', 'front_highlight_broken') as $flag) {
+        $ok = devdlink_update_setting($flag, empty($_POST['lm_' . $flag]) ? 0 : 1) && $ok;
+    }
+    if (function_exists('devdlink_broken_set_forget')) {
+        devdlink_broken_set_forget();
+    }
+
     $purge = isset($_POST['lm_purge_days']) ? (int) $_POST['lm_purge_days'] : 90;
     $ok = devdlink_update_setting('purge_days', in_array($purge, array(30, 90, 180), true) ? $purge : 90) && $ok;
 
@@ -610,6 +619,7 @@ function devdlink_handle_settings_save()
     // that account's email only (spam-complaint guard: no free-typed recipient anywhere).
     $conn = function_exists('devdcorev1_connection_state') ? devdcorev1_connection_state() : array('ok' => 0);
     $ok = devdlink_update_setting('email_new_broken', (!empty($conn['ok']) && !empty($_POST['lm_email_new_broken'])) ? 1 : 0) && $ok;
+    $ok = devdlink_update_setting('alert_404', (!empty($conn['ok']) && !empty($_POST['lm_alert_404'])) ? 1 : 0) && $ok; // 1.7.8, same account rule
 
     if (devdlink_db_guard_failed()) {
         wp_die(esc_html(devdlink_db_guard_message()));
@@ -1114,6 +1124,10 @@ function devdlink_render_settings_tab()
     $connect_url = devdlink_connect_url('settings');
     $referrer_mode = (string) devdlink_get_setting('referrer_mode', 'origin_path');
     $store_ua = devdlink_get_int('store_user_agent', 1);
+    $flags = array();
+    foreach (array('scan_comments', 'scan_custom_fields', 'scan_menus', 'front_nofollow_broken', 'front_highlight_broken', 'alert_404') as $flag) {
+        $flags[$flag] = devdlink_get_int($flag, 0);
+    }
     ?>
     <div class="max-w-5xl px-6 py-6">
         <?php // phpcs:ignore WordPress.Security.NonceVerification.Recommended -- display-only flag set by our own PRG redirect; nothing is processed.
@@ -1166,6 +1180,23 @@ function devdlink_render_settings_tab()
                             
                         </td>
                     </tr>
+                    <tr>
+                        <th class="dd-th"><?php esc_html_e('Also scan', 'devdome-link-monitor'); ?></th>
+                        <td class="dd-td">
+                            <label class="dd-opt"><input type="checkbox" class="dd-check" name="lm_scan_comments" value="1" <?php checked($flags['scan_comments'], 1); ?>> <?php esc_html_e('Approved comments', 'devdome-link-monitor'); ?></label>
+                            <label class="dd-opt"><input type="checkbox" class="dd-check" name="lm_scan_custom_fields" value="1" <?php checked($flags['scan_custom_fields'], 1); ?>> <?php esc_html_e('Custom fields of the scanned posts (URL and HTML values)', 'devdome-link-monitor'); ?></label>
+                            <label class="dd-opt"><input type="checkbox" class="dd-check" name="lm_scan_menus" value="1" <?php checked($flags['scan_menus'], 1); ?>> <?php esc_html_e('Custom links in navigation menus', 'devdome-link-monitor'); ?></label>
+                            <p class="dd-hint"><?php esc_html_e('Links found there are listed with their place. Edit and Unlink work on post content only.', 'devdome-link-monitor'); ?> <?php devdlink_tip(__('Comments: the comment text of approved comments, resolved against the post they belong to. Custom fields: every field of a scanned post except hidden "_" fields; a field holding one URL counts as a link named after the field, a field holding HTML is read like post content (ACF link and URL fields included). Menus: custom links only; items that point at a page or category follow that object. Takes effect on the next scan.', 'devdome-link-monitor')); ?></p>
+                        </td>
+                    </tr>
+                    <tr>
+                        <th class="dd-th"><?php esc_html_e('Broken links on the site', 'devdome-link-monitor'); ?></th>
+                        <td class="dd-td">
+                            <label class="dd-opt"><input type="checkbox" class="dd-check" name="lm_front_nofollow_broken" value="1" <?php checked($flags['front_nofollow_broken'], 1); ?>> <?php esc_html_e('Add rel="nofollow" to broken links until they are fixed', 'devdome-link-monitor'); ?></label>
+                            <label class="dd-opt"><input type="checkbox" class="dd-check" name="lm_front_highlight_broken" value="1" <?php checked($flags['front_highlight_broken'], 1); ?>> <?php esc_html_e('Strike broken links through on the page until they are fixed', 'devdome-link-monitor'); ?></label>
+                            <p class="dd-hint"><?php esc_html_e('Added on output only, your content is not changed.', 'devdome-link-monitor'); ?> <?php devdlink_tip(__('Uses the broken links of the latest completed scan (at most 500). The attributes are added when a post or comment is displayed, never saved into the content, and they disappear as soon as a link is fixed or the next scan finds it working. Pages served from a full-page cache update when that cache refreshes.', 'devdome-link-monitor')); ?></p>
+                        </td>
+                    </tr>
                 </table>
             </div>
             </section>
@@ -1210,6 +1241,18 @@ function devdlink_render_settings_tab()
                         <th class="dd-th"><?php esc_html_e('Bot/human split', 'devdome-link-monitor'); ?></th>
                         <td class="dd-td"><?php echo esc_html(function_exists('devdlink_classifier_name') ? devdlink_classifier_name() : ''); ?>
                             <p class="dd-hint"><?php esc_html_e('Human means no known crawler pattern matched.', 'devdome-link-monitor'); ?> <?php devdlink_tip(__('Classified from the user-agent string only. A user agent can be forged, so "human" means "did not match a known crawler pattern" - not proof of a real visitor. A request with no user agent at all is always counted as a bot.', 'devdome-link-monitor')); ?></p>
+                        </td>
+                    </tr>
+                    <tr>
+                        <th class="dd-th"><?php esc_html_e('404 alert', 'devdome-link-monitor'); ?></th>
+                        <td class="dd-td">
+                            <?php if (!empty($conn['ok']) && !empty($conn['email'])) : ?>
+                                <label class="dd-opt"><input type="checkbox" class="dd-check" name="lm_alert_404" value="1" <?php checked($flags['alert_404'], 1); ?>> <?php esc_html_e('Email me when a missing page reaches 10 human hits, to', 'devdome-link-monitor'); ?> <strong><?php echo esc_html((string) $conn['email']); ?></strong></label>
+                            <?php else : ?>
+                                <label class="dd-opt" style="opacity:.6;"><input type="checkbox" class="dd-check" disabled> <?php esc_html_e('Email me when a missing page reaches 10 human hits', 'devdome-link-monitor'); ?></label>
+                                <p class="dd-hint"><?php esc_html_e('Connect your DevDome account below to turn on 404 alerts.', 'devdome-link-monitor'); ?></p>
+                            <?php endif; ?>
+                            <p class="dd-hint"><?php esc_html_e('One mail per path, counts only, never the path itself.', 'devdome-link-monitor'); ?> <?php devdlink_tip(__('Sent by DevDome to the email of the connected account when a path crosses 10 human hits (the same threshold as the hot paths on the Overview). The mail says how many hot paths there are and links to this 404 log; the path, referrer and user agent stay in this database. At most a few alert mails per day per site.', 'devdome-link-monitor')); ?></p>
                         </td>
                     </tr>
                 </table>

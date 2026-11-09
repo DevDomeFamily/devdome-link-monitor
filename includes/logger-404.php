@@ -22,6 +22,9 @@ require_once __DIR__ . '/fourohfour-admin.php';
  * 404s (or a crafted flood) previously inserted an unbounded number of rows in one pass while
  * the cached row count stayed frozen — the audit turned 99 rows into 149 against a cap of 100.
  */
+/** Human hits that make a 404 path "hot" (Overview badge and the 404 alert). */
+define('DEVDLINK_HOT_HITS', 10);
+
 function devdlink_fof_new_paths_per_request()
 {
     return 5;
@@ -100,6 +103,9 @@ function devdlink_log_404()
         $hash
     ));
     if ($bumped) {
+        if (!$is_bot && devdlink_get_int('alert_404', 0)) {
+            devdlink_404_alert_check($hash);
+        }
         return;
     }
 
@@ -141,6 +147,44 @@ function devdlink_log_404()
     ));
 }
 add_action('template_redirect', 'devdlink_log_404', 1);
+
+/**
+ * 404 alert (1.7.8): the moment a path's human hits reach the "hot" threshold (10, the same number the Overview
+ * uses), a connected site tells DevDome, and DevDome mails the account: numbers only (how many hot paths, the
+ * link to this screen), never the path itself. Fire-and-forget (non-blocking), the 404 page is not delayed.
+ */
+function devdlink_404_alert_check($hash)
+{
+    global $wpdb;
+    $table = $wpdb->prefix . 'devdlink_404s';
+    // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- one read of the row just bumped; hash bound via prepare.
+    $row = $wpdb->get_row($wpdb->prepare("SELECT human_hits, ignored FROM {$table} WHERE path_hash = %s", (string) $hash));
+    if (!$row || (int) $row->ignored === 1 || (int) $row->human_hits !== DEVDLINK_HOT_HITS) {
+        return; // exactly the crossing hit, once per path
+    }
+    if (!function_exists('devdcorev1_connection_state')) {
+        return;
+    }
+    $conn = devdcorev1_connection_state();
+    $site  = (string) get_option('devdcorev1_site_id', '');
+    $token = (string) get_option('devdcorev1_site_token', '');
+    if (empty($conn['ok']) || $site === '' || $token === '') {
+        return;
+    }
+    // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- count for the mail; constant SQL on the internal table.
+    $hot = (int) $wpdb->get_var($wpdb->prepare("SELECT COUNT(*) FROM {$table} WHERE ignored = 0 AND human_hits >= %d", DEVDLINK_HOT_HITS));
+    wp_remote_post('https://analytics.devdome.com/api/plugin/404-alert', array(
+        'timeout'  => 3,
+        'blocking' => false,
+        'headers'  => array('Content-Type' => 'application/json', 'Authorization' => 'Bearer ' . $token),
+        'body'     => wp_json_encode(array(
+            'site_id'   => $site,
+            'hot_paths' => max(1, $hot),
+            'admin_url' => admin_url('admin.php?page=' . DEVDLINK_PAGE . '&lm_tab=404'),
+        )),
+    ));
+    devdlink_update_setting('alert_404_last_at', time());
+}
 
 /**
  * Classify a hit from its USER AGENT ONLY.

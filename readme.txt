@@ -4,7 +4,7 @@ Tags: broken link checker, dead link checker, external link checker, broken link
 Requires at least: 6.0
 Tested up to: 7.1
 Requires PHP: 7.4
-Stable tag: 1.7.7
+Stable tag: 1.7.8
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -34,7 +34,7 @@ As a dead link checker, the plugin requires two failures in checks separated in 
 
 = What the broken link scanner checks =
 
-The scanner reads saved content (`post_content`) from **published** posts in **public** post types, excluding attachments. It checks `<a href>` and `<img src>` URLs, including markup inside block comments.
+The scanner reads saved content (`post_content`) from **published** posts in **public** post types, excluding attachments. It checks `<a href>` and `<img src>` URLs, including markup inside block comments. Three more sources can be switched on in Settings (off by default): the text of approved comments, the custom fields of the scanned posts (a field holding one URL, or HTML; hidden `_` fields are skipped) and the custom links of navigation menus. Links found there are listed with their place; Edit and Unlink work on post content only.
 
 These sources are not scanned:
 
@@ -130,7 +130,7 @@ This plugin makes outbound HTTP requests for one core purpose, one optional DevD
 
 1. **Link checking (the sites you link to): core feature, runs only when a scan runs.** To verify your outgoing links, the plugin sends an HTTP HEAD request (with a GET fallback for servers that reject or gate HEAD) from your server directly to each URL found in your published content. The target server sees your server's IP address, the configurable user-agent string and the URL itself - including anything personal or secret a URL in your own content happens to contain. No cookies, authentication headers or site secrets are sent. A scan only runs when you start one or when the schedule you enabled fires. Before a failure is recorded from a HEAD response, it is confirmed with a size-capped GET, because some servers mishandle HEAD. Before any request is sent the URL must pass a fail-closed policy: http/https only, port 80 or 443 only, no credentials in the URL, and every address the host resolves to must be public - loopback, private, link-local, carrier-grade NAT, multicast and reserved ranges are refused, in every notation, on the first request and on every redirect hop. Link verification requires the PHP cURL transport, because the validated addresses must be pinned to the connection. If cURL is unavailable, or WordPress routes the target through a configured HTTP proxy where the destination cannot be pinned, the URL is left unverified and no request is sent. These are the websites you link to, not DevDome services.
 2. **DevDome account service (analytics.devdome.com and api.devdome.com): optional, opt-in, dormant.** The Settings tab shows the DevDome Account card, which states everything below before you press Connect; the Overview status button leads to it. Nothing is sent to DevDome until you click Connect there, and no functionality on this screen is gated on connecting. If you do connect: the plugin sends your site address, a generated site ID and a generated secret site token to `analytics.devdome.com/api/plugin/connect/start` and `/api/plugin/connect/claim` to link this site to your account; afterwards it periodically confirms the connection at `api.devdome.com/plugin/account` (sending the site domain and that token), and disconnecting sends the same identifiers to `api.devdome.com/plugin/disconnect`. No scanned URL, anchor text, post title, 404 path, referrer, user agent or visitor IP address is sent by this plugin. When you connect from the DevDome Tools dashboard or from this plugin's Settings account card, both of which state this before you press the button, those account checks also carry the slug and version of each active DevDome plugin on the site plus the bundled DevDome library, WordPress and PHP versions, so your DevDome account can show your sites and their DevDome plugins for support and update notices. Nothing about other plugins, users, email addresses, content or visitors is included. Sites connected before this was introduced, and sites connected from a button that does not show that text, do not send the list. Disconnecting stops the plugin list. Terms: https://devdome.com/terms-of-service and privacy: https://devdome.com/privacy-policy
-   Once connected, each completed link scan sends DevDome this site's DevDome identifiers (the site ID, and the site token in a request header), the scan number, aggregate scan metrics (links checked, healthy, broken, redirects, health score, how many links are newly broken), whether the email summary is switched on, and the address of this plugin screen (so the email can link back to it). It does not send scanned link URLs, anchor text, source post titles, 404 request paths, referrers, user agents or visitor IP addresses. DevDome uses it for your account dashboard and to email you that summary from alerts@devdome.com. Nothing is sent while the site is not connected.
+   Once connected, each completed link scan sends DevDome this site's DevDome identifiers (the site ID, and the site token in a request header), the scan number, aggregate scan metrics (links checked, healthy, broken, redirects, health score, how many links are newly broken), whether the email summary is switched on, and the address of this plugin screen (so the email can link back to it). It does not send scanned link URLs, anchor text, source post titles, 404 request paths, referrers, user agents or visitor IP addresses. DevDome uses it for your account dashboard and to email you that summary from alerts@devdome.com. Nothing is sent while the site is not connected. With the 404 alert switched on (1.7.8), the site also tells DevDome when a missing page reaches 10 human hits: the same identifiers, the number of hot paths and the address of the 404 log screen, never the path, referrer or user agent; DevDome sends that alert email to the account address.
 3. **Plugin catalog (`devdome.com`).** The DevDome Dashboard inside wp-admin fetches the list of DevDome plugins (names, descriptions, logos, links, WordPress.org slugs) from `https://devdome.com/wp-plugins/catalog.json` at most once every 12 hours, so the list stays current. Only the bundled core version is sent in the request; no site or visitor data. Service provider: DevDome. Terms: https://devdome.com/terms-of-service Privacy policy: https://devdome.com/privacy-policy
 
 = Dormant endpoints in the bundled DevDome core =
@@ -139,7 +139,7 @@ The bundled shared library also references endpoints that are never contacted by
 
 * `https://api.devdome.com/bot-protection/list`, `https://api.devdome.com/bot-protection/asns` and `https://api.devdome.com/bot-protection/drop`: the shared library's detection-list sync. On this WordPress.org build these endpoints are NEVER contacted - the sync is disabled in code, connected or not. The 404 monitor's bot/human split always works from the plugin's built-in user-agent patterns.
 
-**Error reports (`devdome.com`), only when you press "Report this error" on an error message.** The plugin sends the error text, the plugin, bundled library, WordPress and PHP versions, whether the site is a multisite, the site locale, the screen you were on, your site address, the generated site ID, your DevDome account ID if the site is connected, and your admin e-mail (so support can reply) to `https://devdome.com/api/plugin/error-report`. No scanned links, 404 records or visitor data are included. Nothing is sent unless you press the button.
+**Error reports (`devdome.com`), only when you press "Report this error" on an error message.** The plugin sends the error text, the plugin, bundled library, WordPress and PHP versions, whether the site is a multisite, the site locale, the screen you were on, your site address, the generated site ID, your DevDome account ID if the site is connected, and your admin e-mail (so support can reply) to `https://devdome.com/api/plugin/error-report`. No scanned links, 404 records or visitor data are included. Nothing is sent unless you press the button. DevDome: [Terms of Service](https://devdome.com/terms-of-service), [Privacy Policy](https://devdome.com/privacy-policy).
 
 == Privacy ==
 
@@ -161,7 +161,7 @@ The bundled shared library also references endpoints that are never contacted by
 
 = Does it check internal and external links? =
 
-Yes. Every `<a href>` and `<img src>` in the saved content of published posts is checked, whether it points to your own site or another site. Widgets, menus, custom fields and theme options are not scanned. The full scan scope and exclusions are listed in the Description.
+Yes. Every `<a href>` and `<img src>` in the saved content of published posts is checked, whether it points to your own site or another site. Comments, custom fields and menu custom links are scanned only when their switches are on in Settings; widgets and theme options are not scanned. The full scan scope and exclusions are listed in the Description.
 
 = Does it automatically change my content? =
 
@@ -222,7 +222,28 @@ You can request suggestions matched against existing post and page slugs. Use th
 3. 404 Monitor: track missing URLs, hit counts, referrers and whether the requests came from humans or bots.
 4. Scan Settings: check timeout, posts and links per batch, user agent and excluded domains.
 
+== Source code ==
+
+All of this plugin's PHP and JavaScript ships unminified and human-readable.
+
+One file is generated: `assets/devdome-tools-tw.css`, the admin screen's utility stylesheet (`assets/admin.css` is hand-written and ships as-is). It is a Tailwind CSS v3 utility bundle built from `src/tw.css` and `tailwind.config.cjs` with:
+
+`npx tailwindcss -c tailwind.config.cjs -i src/tw.css -o assets/devdome-tools-tw.css --minify`
+
+Those two build inputs are not included in the distributed package. Ask for them at https://devdome.com/contact and we will send them.
+
 == Changelog ==
+
+= 1.7.8 =
+
+* Three more sources, each with its own switch in Settings (off by default): approved comments, the custom fields of the scanned posts (URL values and HTML values, ACF link and URL fields included, hidden fields skipped) and the custom links of navigation menus. Links found there are listed with their place; Edit and Unlink keep working on post content only and say so when a link lives elsewhere.
+* Broken links on the public site: two switches add rel="nofollow" and a strike-through to links the latest scan found broken, on output only, until they are fixed.
+* 404 alert: with a connected DevDome account, an email the moment a missing page reaches 10 human hits. Counts and a link to the 404 log only; the path never leaves the site.
+* Shared DevDome library 1.7.17: the connect beacon's flood guard counts an IPv6 visitor per /64 network, and the one-click install of another DevDome plugin verifies the downloaded package against the published checksum before installing.
+* The first activation opens the plugin screen once: the DevDome Account card when the site is not connected yet, the Overview when it is. Bulk activations never redirect.
+* The edit-link-url and unlink abilities are marked as changes that cannot be undone, so an AI assistant connected through MCP asks before running them.
+* Shared DevDome library 1.7.16: the connect request to devdome.com stays valid for 60 minutes instead of 20, and the DevDome Tools page asks the server again while a request this site started is still open, so a connection authorized in a tab that never came back still completes; the Tools page notes when DevDome Analytics is not installed; the Analytics note styles are registered through WordPress instead of a style block in the page; one shared helper reads the visitor address behind a trusted proxy; the AI Assistant is listed in the plugin catalog. After connecting, the screen you land on says which account the site is connected to and the one next step.
+* A link whose host answers 503 Service Unavailable is reported as "Unavailable (503)", not as broken. Amazon and some other stores answer 503 to every automated check while the page works for visitors, so two such answers used to mark a working product link as broken. The Retry-After value is shown when the server sends one.
 
 = 1.7.7 =
 
@@ -298,6 +319,9 @@ You can request suggestions matched against existing post and page slugs. Use th
 * Outbound checks refuse private and reserved addresses and pin the resolved address to the connection; requires the cURL extension.
 
 == Upgrade Notice ==
+
+= 1.7.8 =
+Store links that answer 503 to checkers (Amazon) are no longer reported as broken.
 
 = 1.7.7 =
 Housekeeping release. Scans, links and the screen are unchanged.

@@ -588,8 +588,10 @@ function devdlink_transport_error_class($message)
  *   403 after a real GET    -> blocked/antibot   (bot protection, NEVER broken)
  *   404 / 410               -> fail/gone         (the strongest broken evidence)
  *   429                     -> blocked/ratelimit (NEVER broken; Retry-After is reported)
+ *   503                     -> blocked/unavailable (NEVER broken: "unavailable right now" by definition, and the
+ *                              standing answer of storefronts such as Amazon to anything that is not a browser)
  *   other 4xx               -> fail/http_4xx
- *   5xx                     -> fail/http_5xx     (transient until a separated second failure)
+ *   other 5xx               -> fail/http_5xx     (transient until a separated second failure)
  *   999                     -> blocked/antibot
  *   DNS/TLS/connect/timeout -> timeout (unverified) with a distinct class
  *   policy refusal          -> blocked/policy    (never a broken-link claim)
@@ -744,6 +746,31 @@ function devdlink_check_url($url)
                     )
                     : __('Rate limited (429) - the link was not verified.', 'devdome-link-monitor'),
                 'class'     => 'ratelimit',
+            );
+        }
+
+        if ($code === 503) {
+            // 1.7.8: Service Unavailable is a temporary condition by definition, and Amazon (and other
+            // storefronts) answer 503 to every request that is not a real browser, for years, while the
+            // page is fine for visitors. Two such answers used to make the link "broken". Not verified.
+            $retry = wp_remote_retrieve_header($resp, 'retry-after');
+            if (is_array($retry)) {
+                $retry = reset($retry);
+            }
+            $retry = devdlink_truncate(preg_replace('/[^A-Za-z0-9 ,:+\-]/', '', (string) $retry), 60);
+            return array(
+                'result'    => 'blocked',
+                'code'      => $code,
+                'final_url' => $hops > 0 ? $current : '',
+                'hops'      => $hops,
+                'error'     => $retry !== ''
+                    ? sprintf(
+                        /* translators: %s: the target server's Retry-After value. */
+                        __('Service unavailable (503), retry after %s. Some stores such as Amazon answer 503 to every automated check while the page works for visitors - the link was not verified.', 'devdome-link-monitor'),
+                        $retry
+                    )
+                    : __('Service unavailable (503). Some stores such as Amazon answer 503 to every automated check while the page works for visitors - the link was not verified.', 'devdome-link-monitor'),
+                'class'     => 'unavailable',
             );
         }
 
@@ -1218,6 +1245,9 @@ function devdlink_edit_link_url($link_id, $new_url)
     }
 
     $post_ids = devdlink_check_source_post_ids((int) $row->id);
+    if (!$post_ids && devdlink_check_source_elsewhere((int) $row->id)) {
+        return new WP_Error('devdlink_not_in_posts', __('This link appears only in comments, custom fields or a menu, not in post content. Change it there, then re-scan.', 'devdome-link-monitor'));
+    }
     $authorized = devdlink_authorize_link_sources((int) $row->id, $post_ids);
     if (is_wp_error($authorized)) {
         devdlink_record_mutation('edit_url', (int) $row->id, $post_ids, (string) $row->url, (string) $new_url, 'refused', 'object authorization');
@@ -1315,6 +1345,7 @@ function devdlink_edit_link_url($link_id, $new_url)
         return new WP_Error('devdlink_db_write', __('The content was updated but the tracked link record could not be saved. Run a scan to resync the list.', 'devdome-link-monitor'));
     }
 
+    if (function_exists('devdlink_broken_set_forget')) { devdlink_broken_set_forget(); } // the public-site nofollow/highlight set must not keep marking the fixed link (1.7.8)
     $correlation = devdlink_record_mutation('edit_url', (int) $row->id, $post_ids, (string) $row->url, $new_url, 'ok', $updated_posts . ' post(s) updated');
 
     // Only recheck once the content mutation has actually committed.
@@ -1351,6 +1382,9 @@ function devdlink_unlink($link_id)
     $post_ids = devdlink_check_source_post_ids((int) $row->id, 'href');
     if (!$post_ids) {
         $post_ids = devdlink_check_source_post_ids((int) $row->id);
+    }
+    if (!$post_ids && devdlink_check_source_elsewhere((int) $row->id)) {
+        return new WP_Error('devdlink_not_in_posts', __('This link appears only in comments, custom fields or a menu, not in post content. Change it there, then re-scan.', 'devdome-link-monitor'));
     }
     $authorized = devdlink_authorize_link_sources((int) $row->id, $post_ids);
     if (is_wp_error($authorized)) {
@@ -1466,6 +1500,7 @@ function devdlink_unlink($link_id)
         return new WP_Error('devdlink_db_write', __('The content was updated but the tracked link record could not be saved. Run a scan to resync the list.', 'devdome-link-monitor'));
     }
 
+    if (function_exists('devdlink_broken_set_forget')) { devdlink_broken_set_forget(); } // 1.7.8
     $correlation = devdlink_record_mutation('unlink', (int) $row->id, $post_ids, (string) $row->url, '', 'ok', $outcome);
 
     if (function_exists('devdlink_refresh_summary')) {
@@ -1505,7 +1540,17 @@ function devdlink_check_source_post_ids($link_id, $usage_type = '')
         $ids = $wpdb->get_col($wpdb->prepare("SELECT DISTINCT post_id FROM {$table} WHERE link_id = %d AND usage_type = %s ORDER BY post_id ASC", (int) $link_id, $usage_type));
         return array_map('intval', (array) $ids);
     }
+    // Post CONTENT occurrences only (1.7.8): a comment, custom-field or menu occurrence is never a post to rewrite.
     // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- internal link_sources read; id bound via prepare.
-    $ids = $wpdb->get_col($wpdb->prepare("SELECT DISTINCT post_id FROM {$table} WHERE link_id = %d ORDER BY post_id ASC", (int) $link_id));
+    $ids = $wpdb->get_col($wpdb->prepare("SELECT DISTINCT post_id FROM {$table} WHERE link_id = %d AND usage_type IN ('href', 'img') ORDER BY post_id ASC", (int) $link_id));
     return array_map('intval', (array) $ids);
+}
+
+/** Does the link also live outside post content (a comment, a custom field, a menu)? 1.7.8. */
+function devdlink_check_source_elsewhere($link_id)
+{
+    global $wpdb;
+    $table = $wpdb->prefix . 'devdlink_link_sources';
+    // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- internal link_sources read; id bound via prepare.
+    return (int) $wpdb->get_var($wpdb->prepare("SELECT COUNT(*) FROM {$table} WHERE link_id = %d AND usage_type NOT IN ('href', 'img')", (int) $link_id)) > 0;
 }

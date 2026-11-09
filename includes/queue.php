@@ -792,6 +792,28 @@ function devdlink_tick_db_error($job, $kind)
     return $job;
 }
 
+/** Extraction is over: count the pending links and move the job into the check phase. */
+function devdlink_tick_to_check($job)
+{
+    global $wpdb;
+    $links_table = $wpdb->prefix . 'devdlink_links';
+    devdlink_db_reset_error();
+    // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- internal links table count; scan id bound via prepare.
+    $pending = (int) $wpdb->get_var($wpdb->prepare(
+        "SELECT COUNT(*) FROM {$links_table} WHERE scan_id = %d AND status = 'pending'",
+        (int) $job['scan_id']
+    ));
+    if (devdlink_db_failed()) {
+        return devdlink_tick_db_error($job, 'db_read');
+    }
+    $job['check_total'] = $pending;
+    $job['check_done'] = 0;
+    $job['cursor'] = 0;
+    $job['phase'] = 'check';
+    $job['message'] = __('Checking links...', 'devdome-link-monitor');
+    return $job;
+}
+
 function devdlink_tick_scan($job)
 {
     global $wpdb;
@@ -806,20 +828,39 @@ function devdlink_tick_scan($job)
             return devdlink_tick_db_error($job, (string) $res['error']);
         }
         if (!empty($res['done'])) {
-            devdlink_db_reset_error();
-            // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- internal links table count; scan id bound via prepare.
-            $pending = (int) $wpdb->get_var($wpdb->prepare(
-                "SELECT COUNT(*) FROM {$links_table} WHERE scan_id = %d AND status = 'pending'",
-                (int) $job['scan_id']
-            ));
-            if (devdlink_db_failed()) {
-                return devdlink_tick_db_error($job, 'db_read');
+            // Extra sources (1.7.8): comments and menus walk after the posts, each its own cursor.
+            $steps = devdlink_extract_extra_steps();
+            if ($steps) {
+                $job['more_step'] = $steps[0];
+                $job['cursor']    = 0;
+                $job['phase']     = 'extract_more';
+                $job['message']   = ($steps[0] === 'comments') ? __('Reading comments...', 'devdome-link-monitor') : __('Reading menus...', 'devdome-link-monitor');
+                return $job;
             }
-            $job['check_total'] = $pending;
-            $job['check_done'] = 0;
-            $job['cursor'] = 0;
-            $job['phase'] = 'check';
-            $job['message'] = __('Checking links...', 'devdome-link-monitor');
+            return devdlink_tick_to_check($job);
+        }
+        return $job;
+    }
+
+    if ($job['phase'] === 'extract_more') {
+        $chunk = max(10, min(500, devdlink_get_int('scan_chunk_size', 50)));
+        $step  = isset($job['more_step']) ? (string) $job['more_step'] : '';
+        $res   = devdlink_extract_extra_chunk((int) $job['scan_id'], $step, (int) $job['cursor'], $chunk);
+        $job['cursor'] = (int) $res['last_id'];
+        if (!empty($res['error'])) {
+            return devdlink_tick_db_error($job, (string) $res['error']);
+        }
+        if (!empty($res['done'])) {
+            $steps = devdlink_extract_extra_steps();
+            $at    = array_search($step, $steps, true);
+            $next  = ($at !== false && isset($steps[$at + 1])) ? $steps[$at + 1] : '';
+            if ($next !== '') {
+                $job['more_step'] = $next;
+                $job['cursor']    = 0;
+                $job['message']   = ($next === 'comments') ? __('Reading comments...', 'devdome-link-monitor') : __('Reading menus...', 'devdome-link-monitor');
+                return $job;
+            }
+            return devdlink_tick_to_check($job);
         }
         return $job;
     }
@@ -1082,6 +1123,9 @@ function devdlink_finalize_scan($scan_id, $send_email = true)
     if (function_exists('devdlink_refresh_summary') && devdlink_refresh_summary() === false) {
         return false;
     }
+    if (function_exists('devdlink_broken_set_forget')) {
+        devdlink_broken_set_forget(); // the public-site nofollow/highlight set follows the new result (1.7.8)
+    }
 
     // A cancel that landed while this finalize was running: no report, no email.
     if (!empty($GLOBALS['devdlink_finalizing_job']) && devdlink_cancelled_job_id() === (string) $GLOBALS['devdlink_finalizing_job']) {
@@ -1200,7 +1244,11 @@ function devdlink_job_progress()
     }
 
     $phase = (string) $job['phase'];
-    if ($phase === 'extract') {
+    if ($phase === 'extract_more') {
+        $phase = 'extract'; // the extra sources ride the end of the extract bar
+        $done = (int) $job['extract_total'];
+        $total = (int) $job['extract_total'];
+    } elseif ($phase === 'extract') {
         $done = (int) $job['extract_done'];
         $total = (int) $job['extract_total'];
     } elseif ($phase === 'check') {

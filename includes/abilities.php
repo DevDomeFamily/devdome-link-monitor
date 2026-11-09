@@ -103,7 +103,7 @@ function devdlink_ability_link_schema()
         'type'          => array('type' => 'string', 'description' => 'href (a link) or img (an image source).'),
         'anchor'        => array('type' => 'string'),
         'status'        => array('type' => 'string', 'enum' => array('pending', 'suspect', 'ok', 'broken', 'redirect', 'timeout', 'blocked', 'dismissed')),
-        'error_class'   => array('type' => 'string', 'enum' => array('none', 'gone', 'http_4xx', 'http_5xx', 'auth', 'ratelimit', 'antibot', 'transport', 'dns', 'tls', 'connect', 'timeout', 'protocol', 'policy')),
+        'error_class'   => array('type' => 'string', 'enum' => array('none', 'gone', 'http_4xx', 'http_5xx', 'auth', 'ratelimit', 'unavailable', 'antibot', 'transport', 'dns', 'tls', 'connect', 'timeout', 'protocol', 'policy')),
         'status_label'  => array('type' => 'string'),
         'status_short'  => array('type' => 'string'),
         'status_detail' => array('type' => 'string'),
@@ -164,6 +164,12 @@ function devdlink_ability_settings_properties()
         'store_user_agent'  => array('type' => 'boolean', 'description' => 'Keep the last user agent per 404 path.'),
         'scheduled_rescan'  => array('type' => 'string', 'enum' => array('off', 'weekly', 'monthly')),
         'email_new_broken'  => array('type' => 'boolean', 'description' => 'Email a summary when a scan finds new broken links; needs a connected DevDome account.'),
+        'scan_comments'      => array('type' => 'boolean', 'description' => 'Also scan the text of approved comments (default false).'),
+        'scan_custom_fields' => array('type' => 'boolean', 'description' => 'Also scan the custom fields of scanned posts: URL values and HTML values, hidden "_" keys skipped (default false).'),
+        'scan_menus'         => array('type' => 'boolean', 'description' => 'Also scan the custom links of navigation menus (default false).'),
+        'front_nofollow_broken'  => array('type' => 'boolean', 'description' => 'Add rel="nofollow" to broken links on the public site until they are fixed; output only, content unchanged (default false).'),
+        'front_highlight_broken' => array('type' => 'boolean', 'description' => 'Strike broken links through on the public site until they are fixed; output only (default false).'),
+        'alert_404'          => array('type' => 'boolean', 'description' => 'Email the connected account when a 404 path reaches 10 human hits; counts only, needs a connected DevDome account (default false).'),
     );
 }
 
@@ -266,7 +272,7 @@ function devdlink_register_abilities()
         ))))), 'devdlink_ability_get_history', 'devdlink_ability_can_view', 'read');
 
     $reg('devdome-link-monitor/get-settings', __('Get Link Monitor settings', 'devdome-link-monitor'),
-        __('Read every Link Monitor setting: check timeout, posts per scan slice, links per check slice, user agent, excluded domains, 404 retention days, referrer storage mode, user agent storage, scheduled rescan cadence, email on new broken links, plus the bot classifier in use and whether a DevDome account is connected. Read only.', 'devdome-link-monitor'),
+        __('Read every Link Monitor setting: check timeout, posts per scan slice, links per check slice, user agent, excluded domains, 404 retention days, referrer storage mode, user agent storage, scheduled rescan cadence, email on new broken links, the extra sources (comments, custom fields, menus), the public-site nofollow and strike-through marks for broken links, the 404 alert, plus the bot classifier in use and whether a DevDome account is connected. Read only.', 'devdome-link-monitor'),
         $empty, array('type' => 'object', 'properties' => array_merge(devdlink_ability_settings_properties(), array('classifier' => array('type' => 'string'), 'account_connected' => array('type' => 'boolean')))),
         'devdlink_ability_get_settings', 'devdlink_ability_can_configure', 'read');
 
@@ -306,13 +312,13 @@ function devdlink_register_abilities()
         __('Replace a broken or redirected link with a new URL in every published post or page it appears in, then recheck the new URL. The new URL must be http(s). Refused unless the current user may edit every post the link appears in; refused as duplicate when the new URL is already tracked. Reports how many posts were updated. Same as the pencil (Edit URL) action in wp-admin.', 'devdome-link-monitor'),
         array('type' => 'object', 'properties' => array_merge($link_id, array('new_url' => array('type' => 'string', 'description' => 'The replacement URL, http or https.'))), 'required' => array('link_id', 'new_url'), 'additionalProperties' => false),
         array('type' => 'object', 'properties' => array('updated_posts' => array('type' => 'integer'), 'link' => $link)),
-        'devdlink_ability_edit_url', 'devdlink_ability_can_mutate', 'modify');
+        'devdlink_ability_edit_url', 'devdlink_ability_can_mutate', 'destroy'); // 19 Oct: rewrites every post, no revert
 
     $reg('devdome-link-monitor/unlink', __('Remove a link, keep its text', 'devdome-link-monitor'),
         __('Remove the anchor tags of one link from every published post it appears in, keeping the anchor text. Only anchor links can be unlinked (not image sources). Refused unless the current user may edit every post involved. Same as Unlink in wp-admin.', 'devdome-link-monitor'),
         array('type' => 'object', 'properties' => $link_id, 'required' => array('link_id'), 'additionalProperties' => false),
         array('type' => 'object', 'properties' => array('updated_posts' => array('type' => 'integer'))),
-        'devdlink_ability_unlink', 'devdlink_ability_can_mutate', 'modify');
+        'devdlink_ability_unlink', 'devdlink_ability_can_mutate', 'destroy'); // 21 Oct 2026: edits published posts, no undo = destructive
 
     $reg('devdome-link-monitor/dismiss-link', __('Dismiss a link', 'devdome-link-monitor'),
         __('Hide one link from the lists without touching the content (status dismissed). It reappears if a later full scan finds it again. Same as Dismiss in wp-admin.', 'devdome-link-monitor'),
@@ -338,7 +344,7 @@ function devdlink_register_abilities()
         'devdlink_ability_purge_404s', 'devdlink_ability_can_mutate', 'destroy');
 
     $reg('devdome-link-monitor/update-settings', __('Update Link Monitor settings', 'devdome-link-monitor'),
-        __('Change any Link Monitor settings; only the keys you pass change. check_timeout 3 to 30 seconds, scan_chunk_size 10 to 500, check_batch_size 3 to 50, user_agent, excluded_domains (hosts), purge_days 30, 90 or 180, referrer_mode, store_user_agent, scheduled_rescan off, weekly or monthly, email_new_broken (only on a site with a connected DevDome account). Same validation as the Settings screen.', 'devdome-link-monitor'),
+        __('Change any Link Monitor settings; only the keys you pass change. check_timeout 3 to 30 seconds, scan_chunk_size 10 to 500, check_batch_size 3 to 50, user_agent, excluded_domains (hosts), purge_days 30, 90 or 180, referrer_mode, store_user_agent, scheduled_rescan off, weekly or monthly, email_new_broken and alert_404 (only on a site with a connected DevDome account), scan_comments, scan_custom_fields, scan_menus, front_nofollow_broken, front_highlight_broken. Same validation as the Settings screen.', 'devdome-link-monitor'),
         array('type' => 'object', 'properties' => devdlink_ability_settings_properties(), 'additionalProperties' => false),
         array('type' => 'object', 'properties' => array_merge(array('updated' => array('type' => 'boolean')), devdlink_ability_settings_properties())),
         'devdlink_ability_update_settings', 'devdlink_ability_can_configure', 'modify');
@@ -582,6 +588,12 @@ function devdlink_ability_get_settings($input = array())
         'store_user_agent'  => (bool) devdlink_get_int('store_user_agent', 1),
         'scheduled_rescan'  => (string) devdlink_get_setting('scheduled_rescan', 'off'),
         'email_new_broken'  => (bool) devdlink_get_int('email_new_broken', 0),
+        'scan_comments'      => (bool) devdlink_get_int('scan_comments', 0),
+        'scan_custom_fields' => (bool) devdlink_get_int('scan_custom_fields', 0),
+        'scan_menus'         => (bool) devdlink_get_int('scan_menus', 0),
+        'front_nofollow_broken'  => (bool) devdlink_get_int('front_nofollow_broken', 0),
+        'front_highlight_broken' => (bool) devdlink_get_int('front_highlight_broken', 0),
+        'alert_404'          => (bool) devdlink_get_int('alert_404', 0),
         'classifier'        => devdlink_classifier_name(),
         'account_connected' => devdlink_ability_account_connected(),
     );
@@ -878,6 +890,21 @@ function devdlink_ability_update_settings($input = array())
             return new WP_Error('devdlink_needs_account', __('email_new_broken needs a connected DevDome account with an email address.', 'devdome-link-monitor'));
         }
         $ok = devdlink_update_setting('email_new_broken', $want ? 1 : 0) && $ok;
+    }
+    foreach (array('scan_comments', 'scan_custom_fields', 'scan_menus', 'front_nofollow_broken', 'front_highlight_broken') as $flag) {
+        if ($has($flag)) {
+            $ok = devdlink_update_setting($flag, !empty($input[$flag]) ? 1 : 0) && $ok;
+            if (function_exists('devdlink_broken_set_forget')) {
+                devdlink_broken_set_forget();
+            }
+        }
+    }
+    if ($has('alert_404')) {
+        $want = !empty($input['alert_404']);
+        if ($want && !devdlink_ability_account_connected()) {
+            return new WP_Error('devdlink_needs_account', __('alert_404 needs a connected DevDome account with an email address.', 'devdome-link-monitor'));
+        }
+        $ok = devdlink_update_setting('alert_404', $want ? 1 : 0) && $ok;
     }
     if (!$ok) {
         return new WP_Error('devdlink_db_write', __('Some settings could not be saved to the database. Read the settings back and try again.', 'devdome-link-monitor'));

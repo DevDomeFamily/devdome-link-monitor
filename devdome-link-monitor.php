@@ -3,7 +3,7 @@
 Plugin Name: DevDome Link Monitor
 Plugin URI: https://devdome.com/
 Description: Find broken links and monitor 404s with a user-agent bot/human split. Part of the DevDome suite.
-Version: 1.7.7
+Version: 1.7.8
 Author: DevDome
 Author URI: https://devdome.com
 Text Domain: devdome-link-monitor
@@ -23,7 +23,7 @@ if (file_exists(__DIR__ . '/wporg-build.php')) {
     require __DIR__ . '/wporg-build.php';
 }
 
-define('DEVDLINK_VERSION', '1.7.7');
+define('DEVDLINK_VERSION', '1.7.8');
 define('DEVDLINK_DIR', plugin_dir_path(__FILE__));
 define('DEVDLINK_URL', plugin_dir_url(__FILE__));
 define('DEVDLINK_FILE', __FILE__);
@@ -42,6 +42,7 @@ require_once DEVDLINK_DIR . 'includes/helpers.php';
 require_once DEVDLINK_DIR . 'includes/logger-404.php';
 require_once DEVDLINK_DIR . 'includes/html.php';
 require_once DEVDLINK_DIR . 'includes/extractor.php';
+require_once DEVDLINK_DIR . 'includes/frontend.php';
 require_once DEVDLINK_DIR . 'includes/checker.php';
 require_once DEVDLINK_DIR . 'includes/queue.php';
 require_once DEVDLINK_DIR . 'includes/rest.php';
@@ -179,6 +180,21 @@ add_filter('devdcorev1_suite_report_sections', function ($s) {
     return $s;
 });
 
+// First activation (install.php sets the transient): open this plugin's screen once, the DevDome Account card
+// when the site is not linked yet. Bulk activation, AJAX, cron and WP-CLI never redirect.
+add_action('admin_init', function () {
+    if (!get_transient('devdlink_activation_redirect')) {
+        return;
+    }
+    delete_transient('devdlink_activation_redirect');
+    // phpcs:ignore WordPress.Security.NonceVerification.Recommended -- read-only: a bulk activation never redirects.
+    if (isset($_GET['activate-multi']) || wp_doing_ajax() || wp_doing_cron() || (defined('WP_CLI') && WP_CLI) || !current_user_can('activate_plugins')) {
+        return;
+    }
+    $connected = function_exists('devdcorev1_account_is_connected') && devdcorev1_account_is_connected();
+    wp_safe_redirect($connected ? admin_url('admin.php?page=' . 'devdome-link-monitor') : admin_url('admin.php?page=' . 'devdome-link-monitor' . '&lm_tab=settings#settings'));
+    exit;
+});
 register_activation_hook(__FILE__, 'devdlink_activate');
 register_deactivation_hook(__FILE__, 'devdlink_deactivate');
 
