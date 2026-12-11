@@ -581,7 +581,7 @@ function devdlink_ability_get_settings($input = array())
         'check_timeout'     => (int) devdlink_get_int('check_timeout', 10),
         'scan_chunk_size'   => (int) devdlink_get_int('scan_chunk_size', 50),
         'check_batch_size'  => (int) devdlink_get_int('check_batch_size', 15),
-        'user_agent'        => (string) devdlink_get_setting('user_agent', ''),
+        'user_agent'        => devdlink_user_agent(),
         'excluded_domains'  => array_values(array_map('strval', is_array($ex) ? $ex : array())),
         'purge_days'        => (int) devdlink_get_int('purge_days', 90),
         'referrer_mode'     => (string) devdlink_get_setting('referrer_mode', 'origin_path'),
@@ -753,6 +753,9 @@ function devdlink_ability_dismiss($input = array())
     if ($ok === false) {
         return new WP_Error('devdlink_db_write', __('The link could not be dismissed.', 'devdome-link-monitor'));
     }
+    if (function_exists('devdlink_broken_set_forget')) {
+        devdlink_broken_set_forget(); // a dismissed link loses its public-site mark at once
+    }
     devdlink_refresh_summary();
     return array('link_id' => $link_id, 'status' => 'dismissed');
 }
@@ -825,6 +828,20 @@ function devdlink_ability_update_settings($input = array())
 {
     $input = is_array($input) ? $input : array();
     $has = function ($k) use ($input) { return array_key_exists($k, $input); };
+    // The two switches that need an account are checked before anything is written: a refusal used to come
+    // after the earlier keys of the same call were already saved.
+    if ($has('email_new_broken') && !empty($input['email_new_broken']) && !devdlink_ability_account_connected()) {
+        return new WP_Error('devdlink_needs_account', __('email_new_broken needs a connected DevDome account with an email address.', 'devdome-link-monitor'));
+    }
+    if ($has('alert_404') && !empty($input['alert_404']) && !devdlink_ability_account_connected()) {
+        return new WP_Error('devdlink_needs_account', __('alert_404 needs a connected DevDome account with an email address.', 'devdome-link-monitor'));
+    }
+    foreach (array('purge_days' => array(30, 90, 180), 'referrer_mode' => array('origin_path', 'origin', 'none'), 'scheduled_rescan' => array('off', 'weekly', 'monthly')) as $enum_key => $allowed) {
+        if ($has($enum_key) && !in_array(is_int($allowed[0]) ? (int) $input[$enum_key] : sanitize_key((string) $input[$enum_key]), $allowed, true)) {
+            /* translators: 1: setting name, 2: the allowed values. */
+            return new WP_Error('devdlink_bad_input', sprintf(__('%1$s must be one of: %2$s.', 'devdome-link-monitor'), $enum_key, implode(', ', $allowed)));
+        }
+    }
     $ok = true; // DESIGN.md 24.5: every write is read back; "updated" is said only when all of them landed
     if ($has('check_timeout')) {
         $ok = devdlink_update_setting('check_timeout', max(3, min(30, (int) $input['check_timeout']))) && $ok;

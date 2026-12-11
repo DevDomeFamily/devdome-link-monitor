@@ -122,6 +122,7 @@ function devdlink_check_batch($scan_id, $from_status, $limit, $cutoff = '')
 
         devdlink_db_reset_error();
     if ($from_status === 'flagged') {
+        // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- internal links table count; values bound via prepare.
         $remaining = (int) $wpdb->get_var($wpdb->prepare(
             "SELECT COUNT(*) FROM {$table} WHERE scan_id = %d AND status IN ('broken', 'timeout', 'blocked')
              AND (checked_at IS NULL OR checked_at < %s)",
@@ -578,6 +579,22 @@ function devdlink_transport_error_class($message)
 }
 
 /**
+ * The user agent sent with every check. A stored value that is the default of an older version follows the
+ * current version, so the string never names a version that is no longer installed.
+ *
+ * @return string
+ */
+function devdlink_user_agent()
+{
+    $default = 'Mozilla/5.0 (compatible; DevDomeLinkMonitor/' . DEVDLINK_VERSION . '; +https://devdome.com)';
+    $ua = (string) devdlink_get_setting('user_agent', $default);
+    if ($ua === '' || preg_match('~^Mozilla/5\.0 \(compatible; DevDomeLinkMonitor/[0-9.]+; \+https://devdome\.com\)$~', $ua)) {
+        return $default;
+    }
+    return $ua;
+}
+
+/**
  * Check a single URL. HEAD first, GET fallback on 405/403, manual redirect chain (max 5
  * hops, loop detection).
  *
@@ -603,11 +620,7 @@ function devdlink_transport_error_class($message)
 function devdlink_check_url($url)
 {
     $timeout = max(3, min(30, devdlink_get_int('check_timeout', 10)));
-    $default_ua = 'Mozilla/5.0 (compatible; DevDomeLinkMonitor/' . DEVDLINK_VERSION . '; +https://devdome.com)';
-    $ua = (string) devdlink_get_setting('user_agent', $default_ua);
-    if ($ua === '') {
-        $ua = $default_ua;
-    }
+    $ua = devdlink_user_agent();
 
     $args = array(
         'timeout'     => $timeout,
@@ -1019,6 +1032,9 @@ function devdlink_recheck_single($link_id)
     $phase = ((int) $row->fail_count >= 1) ? 'recheck' : 'check';
     if (devdlink_apply_result($row, $res, $phase) === false) {
         return new WP_Error('devdlink_db_write', __('The link was checked but the result could not be saved.', 'devdome-link-monitor'), array('status' => 500));
+    }
+    if (function_exists('devdlink_broken_set_forget')) {
+        devdlink_broken_set_forget(); // a link that now answers must lose its public-site mark at once
     }
     if (function_exists('devdlink_refresh_summary')) {
         devdlink_refresh_summary();
@@ -1484,9 +1500,11 @@ function devdlink_unlink($link_id)
     }
     $remaining_types = array_values(array_filter(array_map('strval', (array) $remaining_types)));
     if ($remaining_types) {
+        // The anchor text belonged to the <a> that is gone now; the row must not keep showing it. What is left may be a
+        // comment, custom field or menu occurrence ('c_href', 'm_img', ...): the row keeps the plain kind, never that code.
+        $left = devdlink_usage_decode($remaining_types[0]);
         // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- internal links table type update.
-        // The anchor text belonged to the <a> that is gone now; the row must not keep showing it.
-        $written = $wpdb->update($table, array('link_type' => in_array('img', $remaining_types, true) ? 'img' : $remaining_types[0], 'anchor_text' => ''), array('id' => (int) $row->id), array('%s', '%s'), array('%d'));
+        $written = $wpdb->update($table, array('link_type' => in_array('img', $remaining_types, true) ? 'img' : $left['type'], 'anchor_text' => ''), array('id' => (int) $row->id), array('%s', '%s'), array('%d'));
         $outcome = $updated_posts . ' post(s) updated; URL still used as ' . implode('/', $remaining_types) . ', kept';
     } else {
         // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- internal links table status update.

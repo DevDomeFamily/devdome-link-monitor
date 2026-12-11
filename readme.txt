@@ -2,13 +2,13 @@
 Contributors: devdome
 Tags: broken link checker, dead link checker, external link checker, broken link finder, 404 monitor
 Requires at least: 6.0
-Tested up to: 7.1
+Tested up to: 7.2
 Requires PHP: 7.4
-Stable tag: 1.7.8
+Stable tag: 1.8.0
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
-Find broken links & broken images in published content. Fix broken links & find 404 errors.
+Free. Find broken links & broken images in published content. Fix broken links & find 404 errors.
 
 == Description ==
 
@@ -234,6 +234,21 @@ Those two build inputs are not included in the distributed package. Ask for them
 
 == Changelog ==
 
+= 1.8.0 =
+* Shared DevDome library 1.7.18.
+* Links in comments are scanned only on published posts without a password.
+* The Settings tab and the alert email address are shown only to users who may change the settings.
+* Security: with custom field scanning on, a custom field that holds a serialized object is no longer unserialized.
+* A dismissed link, and a link that a re-check found working, lose their mark on the public site at once.
+* One database error no longer slows down the rest of a scan.
+* The time left during the check phase is right from the start.
+* Bulk actions report the rows that failed, with the first reason.
+* The 404 alert email opens the 404 tab.
+* The default user agent follows the plugin version.
+* The settings ability saves nothing when one of the values is refused.
+* Anchor text that is not valid UTF-8 is kept.
+* More texts can be translated.
+
 = 1.7.8 =
 
 * Three more sources, each with its own switch in Settings (off by default): approved comments, the custom fields of the scanned posts (URL values and HTML values, ACF link and URL fields included, hidden fields skipped) and the custom links of navigation menus. Links found there are listed with their place; Edit and Unlink keep working on post content only and say so when a link lives elsewhere.
@@ -319,6 +334,9 @@ Those two build inputs are not included in the distributed package. Ask for them
 * Outbound checks refuse private and reserved addresses and pin the resolved address to the connection; requires the cURL extension.
 
 == Upgrade Notice ==
+
+= 1.8.0 =
+Comment links of private and password-protected posts are no longer scanned, the Settings tab is for users who may change settings, and the shared DevDome library 1.7.18.
 
 = 1.7.8 =
 Store links that answer 503 to checkers (Amazon) are no longer reported as broken.

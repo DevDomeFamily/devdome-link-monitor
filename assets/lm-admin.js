@@ -80,9 +80,9 @@
 
     function fmtEta(sec) {
         if (sec === null || sec === undefined) { return ''; }
-        if (sec < 60) { return sec + 's left'; }
+        if (sec < 60) { return (I18N.etaSec || '%ss left').replace('%s', String(sec)); }
         var m = Math.floor(sec / 60);
-        return m + 'm ' + (sec % 60) + 's left';
+        return (I18N.etaMin || '%1$sm %2$ss left').replace('%1$s', String(m)).replace('%2$s', String(sec % 60));
     }
 
     /* The mouse-only custom listbox is gone: the settings screen uses native <select>
@@ -450,7 +450,10 @@
                 menu.classList.toggle('hidden', !open);
                 jb.setAttribute('aria-expanded', open ? 'true' : 'false');
             });
-            document.addEventListener('click', function () { menu.classList.add('hidden'); jb.setAttribute('aria-expanded', 'false'); });
+            // One outside-click listener per pager: the pager is drawn again on every page of results.
+            if (node.lmDocClick) { document.removeEventListener('click', node.lmDocClick); }
+            node.lmDocClick = function () { menu.classList.add('hidden'); jb.setAttribute('aria-expanded', 'false'); };
+            document.addEventListener('click', node.lmDocClick);
             jump.appendChild(jb);
             jump.appendChild(menu);
             perWrap.appendChild(jump);
@@ -628,7 +631,7 @@
                 urlRow.appendChild(copyButton(txt(it.url)));
                 urlRow.appendChild(editButton(it.id));
                 urlTd.appendChild(urlRow);
-                urlTd.appendChild(elem('span', 'dd-hint', txt(it.host) + (it.internal ? ' · internal' : '')));
+                urlTd.appendChild(elem('span', 'dd-hint', txt(it.host) + (it.internal ? ' · ' + (I18N.internal || 'internal') : '')));
                 if (it.status === 'redirect' && it.redirect_url) {
                     urlTd.appendChild(elem('span', 'dd-hint lm-url', '→ ' + txt(it.redirect_url)));
                 }
@@ -793,8 +796,17 @@
         function runBulk(act, ids) {
             applyBtn.disabled = true;
             var i = 0;
-            (function next() {
-                if (i >= ids.length) { lCache = {}; loadLinks(); return; }
+            var failed = 0;
+            var why = '';
+            (function next(res) {
+                // A refused row (no permission, content changed, database error) is counted and said, never dropped.
+                if (res && !res.ok) { failed++; if (!why) { why = errMessage(res); } }
+                if (i >= ids.length) {
+                    lCache = {};
+                    loadLinks();
+                    if (failed) { showNotice((I18N.bulkFailed || '%d of the selected rows could not be changed:').replace('%d', String(failed)) + ' ' + why, false); }
+                    return;
+                }
                 api(act === 'recheck' ? 'recheck-link' : act, 'POST', { link_id: ids[i++] }).then(next);
             })();
         }
@@ -1063,8 +1075,16 @@
                 if (act === 'delete' && !confirm((I18N.confirmDeleteMany || 'Delete %d 404 entries?').replace('%d', String(ids.length)))) { return; }
                 fApply.disabled = true;
                 var i = 0;
-                (function next() {
-                    if (i >= ids.length) { fCache = {}; loadFof(); return; }
+                var failed = 0;
+                var why = '';
+                (function next(res) {
+                    if (res && !res.ok) { failed++; if (!why) { why = errMessage(res); } }
+                    if (i >= ids.length) {
+                        fCache = {};
+                        loadFof();
+                        if (failed) { alert((I18N.bulkFailed || '%d of the selected rows could not be changed:').replace('%d', String(failed)) + ' ' + why); }
+                        return;
+                    }
                     api('404-action', 'POST', { id: ids[i++], action: act }).then(next);
                 })();
             });

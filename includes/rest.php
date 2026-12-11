@@ -684,6 +684,9 @@ function devdlink_rest_dismiss(WP_REST_Request $request)
     if ($written === false) {
         return new WP_Error('devdlink_db_write', __('The change could not be saved to the database.', 'devdome-link-monitor'), array('status' => 500));
     }
+    if (function_exists('devdlink_broken_set_forget')) {
+        devdlink_broken_set_forget(); // a dismissed link loses its public-site mark at once
+    }
     // broken -> dismissed changes the counts and the health score on the Dashboard right away.
     if (function_exists('devdlink_refresh_summary')) {
         devdlink_refresh_summary();

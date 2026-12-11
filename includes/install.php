@@ -331,6 +331,11 @@ function devdlink_maybe_upgrade()
     if ($have === DEVDLINK_SCHEMA) {
         return;
     }
+    // A setup that could not create its tables is tried again at most every five minutes (see
+    // devdlink_schema_ready), not on every request.
+    if (get_transient('devdlink_setup_retry')) {
+        return;
+    }
 
     // Atomic lease: add_option() succeeds for exactly one caller (option_name is UNIQUE).
     // The value is "<timestamp>|<owner token>" and a stale lease is taken over with a
@@ -362,7 +367,11 @@ function devdlink_maybe_upgrade()
     try {
         devdlink_install_tables();
         devdlink_seed_settings();
-        if (devdlink_run_migrations($have)) {
+        if (!devdlink_schema_ready()) {
+            // The database refused a table or the defaults (Codex audit 1 Dec 2026, PL-LINK-MONITOR-P3-4): the
+            // version is NOT recorded, so the setup runs again once the database allows it.
+            set_transient('devdlink_setup_retry', 1, 5 * MINUTE_IN_SECONDS);
+        } elseif (devdlink_run_migrations($have)) {
             // Lazy provisioning (network sites beyond activation's first page, and every site
             // reaching a new schema) must leave the site with its cron events too; schema 6
             // exists so sites provisioned lazily before 1.4.13 pass through here once more.
@@ -390,10 +399,31 @@ function devdlink_activate_site()
     // Only stamp the schema when the migration reports it FINISHED - it works in bounded
     // batches and returns false when rows remain, in which case devdlink_maybe_upgrade()
     // continues it on later requests until it completes.
-    if (devdlink_run_migrations((int) get_option('devdlink_schema', 0))) {
+    // Never stamp a setup whose tables are not there: devdlink_maybe_upgrade() repeats it (see devdlink_schema_ready).
+    if (devdlink_schema_ready() && devdlink_run_migrations((int) get_option('devdlink_schema', 0))) {
         devdlink_option_write('devdlink_schema', DEVDLINK_SCHEMA); // proved write (DESIGN.md 24.5): an unproved stamp reruns the idempotent upgrade next request
     }
     devdlink_schedule_events();
+}
+
+/**
+ * True when every table this plugin needs exists and the settings defaults are in. Before this check the schema
+ * version was recorded whatever the setup did: a site whose database refused one CREATE TABLE (the 404 log, say)
+ * was marked as set up, every later load skipped the installer, and fixing the database permission repaired nothing.
+ */
+function devdlink_schema_ready()
+{
+    global $wpdb;
+    foreach (array('settings', '404s', 'links', 'link_sources', 'scans') as $table) {
+        $name = $wpdb->prefix . 'devdlink_' . $table;
+        // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- existence probe of the plugin's own table during setup.
+        $found = $wpdb->get_var($wpdb->prepare('SHOW TABLES LIKE %s', $wpdb->esc_like($name)));
+        if (!is_string($found) || 0 !== strcasecmp($found, $name)) {
+            return false;
+        }
+    }
+    // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQL.InterpolatedNotPrepared, PluginCheck.Security.DirectDB.UnescapedDBParameter -- row count of the plugin's own table; the name comes from $wpdb->prefix.
+    return (int) $wpdb->get_var("SELECT COUNT(*) FROM {$wpdb->prefix}devdlink_settings") > 0;
 }
 
 /**
@@ -428,10 +458,12 @@ function devdlink_activate($network_wide = false)
  */
 function devdlink_initialize_new_site($site)
 {
-    if (!is_multisite() || !function_exists('is_plugin_active_for_network')) {
-        require_once ABSPATH . 'wp-admin/includes/plugin.php';
+    if (!is_multisite()) {
+        return;
     }
-    if (!is_multisite() || !is_plugin_active_for_network(plugin_basename(DEVDLINK_FILE))) {
+    // The network-active list is read from its option: no wp-admin include is needed for it.
+    $network = (array) get_site_option('active_sitewide_plugins', array());
+    if (!isset($network[plugin_basename(DEVDLINK_FILE)])) {
         return;
     }
     $blog_id = is_object($site) && isset($site->blog_id) ? (int) $site->blog_id : (int) $site;

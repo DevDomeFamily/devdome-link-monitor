@@ -180,7 +180,7 @@ function devdlink_404_alert_check($hash)
         'body'     => wp_json_encode(array(
             'site_id'   => $site,
             'hot_paths' => max(1, $hot),
-            'admin_url' => admin_url('admin.php?page=' . DEVDLINK_PAGE . '&lm_tab=404'),
+            'admin_url' => admin_url('admin.php?page=' . DEVDLINK_PAGE . '&lm_tab=fof'),
         )),
     ));
     devdlink_update_setting('alert_404_last_at', time());
@@ -331,10 +331,8 @@ function devdlink_suggest_redirect($path)
 /** Is the DevDome Redirect Manager plugin active (for the "Create redirect" hand-off)? */
 function devdlink_rm_active()
 {
-    if (!function_exists('is_plugin_active')) {
-        require_once ABSPATH . 'wp-admin/includes/plugin.php';
-    }
-    return is_plugin_active('devdome-redirect-manager/devdome-redirect-manager.php');
+    // Redirect Manager defines this constant when it is loaded, so no wp-admin include is needed to know it is active.
+    return defined('DEVDREDI_VERSION');
 }
 
 /**
@@ -414,7 +412,7 @@ function devdlink_handle_export_404()
 
     // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fopen -- streaming CSV rows to php://output for a nonce + capability gated admin download.
     $out = fopen('php://output', 'w');
-    fputcsv($out, array('path', 'human_hits', 'bot_hits', 'first_seen', 'last_seen', 'last_referrer', 'ignored'));
+    fputcsv($out, array('path', 'human_hits', 'bot_hits', 'first_seen', 'last_seen', 'last_referrer', 'ignored'), ',', '"', '\\');
 
     $last = 0;
     do {
@@ -426,7 +424,7 @@ function devdlink_handle_export_404()
             500
         ), ARRAY_A);
         if (devdlink_db_guard_failed()) {
-            fputcsv($out, array(devdlink_db_guard_message()));
+            fputcsv($out, array(devdlink_db_guard_message()), ',', '"', '\\');
             break;
         }
         if (!$rows) {
@@ -445,7 +443,7 @@ function devdlink_handle_export_404()
                 devdlink_fof_csv_cell((string) $r['last_seen']),
                 devdlink_fof_csv_cell(devdlink_redact_secrets((string) $r['last_referrer'])),
                 (int) $r['ignored'],
-            ));
+            ), ',', '"', '\\');
         }
     } while (count($rows) === 500);
     devdlink_db_guard_end();

@@ -807,6 +807,7 @@ function devdlink_tick_to_check($job)
         return devdlink_tick_db_error($job, 'db_read');
     }
     $job['check_total'] = $pending;
+    $job['check_started_at'] = time(); // the time left is worked out from here, not from the start of the extraction
     $job['check_done'] = 0;
     $job['cursor'] = 0;
     $job['phase'] = 'check';
@@ -818,6 +819,9 @@ function devdlink_tick_scan($job)
 {
     global $wpdb;
     $links_table = $wpdb->prefix . 'devdlink_links';
+    // The 5 second wait after a database error ends with the next slice that runs; it used to stay for the
+    // rest of the extraction and the whole check phase.
+    $job['tick_delay'] = 1;
 
     if ($job['phase'] === 'extract') {
         $chunk = max(10, min(500, devdlink_get_int('scan_chunk_size', 50)));
@@ -1053,8 +1057,8 @@ function devdlink_finalize_scan($scan_id, $send_email = true)
     $scans = $wpdb->prefix . 'devdlink_scans';
     $links = $wpdb->prefix . 'devdlink_links';
 
-    // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- internal links aggregate; scan id bound via prepare.
     devdlink_db_reset_error();
+    // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- internal links aggregate; scan id bound via prepare.
     $by_status = $wpdb->get_results($wpdb->prepare(
         "SELECT status, COUNT(*) AS n FROM {$links} WHERE scan_id = %d GROUP BY status",
         $scan_id
@@ -1289,7 +1293,8 @@ function devdlink_job_progress()
     if ($job['status'] === 'running' && $job['type'] === 'scan'
         && in_array($phase, array('extract', 'check'), true)
         && $done > 0 && $total > $done) {
-        $elapsed = max(1, time() - (int) $job['created_at']);
+        $since = ($phase === 'check' && !empty($job['check_started_at'])) ? (int) $job['check_started_at'] : (int) $job['created_at'];
+        $elapsed = max(1, time() - $since);
         $rate = $done / $elapsed;
         if ($rate > 0) {
             $eta = (int) round(($total - $done) / $rate);
@@ -1297,7 +1302,8 @@ function devdlink_job_progress()
     }
 
     return array(
-        'active'    => in_array($job['status'], array('running', 'paused'), true),
+        // "finalizing" is still a job in flight: the open page keeps driving it instead of reloading over old numbers.
+        'active'    => in_array($job['status'], array('running', 'paused', 'finalizing'), true),
         'type'      => $job['type'],
         'status'    => $job['status'],
         'phase'     => $phase,

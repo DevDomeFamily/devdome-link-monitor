@@ -147,6 +147,14 @@ function devdlink_enqueue_assets($hook)
             'pageOf'         => __('Page', 'devdome-link-monitor'),
             'items'          => __('items', 'devdome-link-monitor'),
             'prev'           => __('Prev', 'devdome-link-monitor'),
+            'ignored'        => __('Ignored', 'devdome-link-monitor'),
+            'internal'       => __('internal', 'devdome-link-monitor'),
+            /* translators: %s is a number of seconds. */
+            'etaSec'         => __('%ss left', 'devdome-link-monitor'),
+            /* translators: 1: minutes, 2: seconds. */
+            'etaMin'         => __('%1$sm %2$ss left', 'devdome-link-monitor'),
+            /* translators: %d is the number of selected rows the action failed for. */
+            'bulkFailed'     => __('%d of the selected rows could not be changed:', 'devdome-link-monitor'),
             'next'           => __('Next', 'devdome-link-monitor'),
         ),
     ));
@@ -936,7 +944,7 @@ function devdlink_render_dashboard_tab($s)
                 <div class="dd-sec-head"><span class="dashicons dashicons-bell dd-ico"></span><h2 class="dd-h2"><?php esc_html_e('Alerts & account', 'devdome-link-monitor'); ?></h2><a class="lm-ov-link" href="#settings"><?php esc_html_e('Settings', 'devdome-link-monitor'); ?> &rarr;</a></div>
                 <?php // Green when set up, grey when off (dashboard rule: OFF rows go grey). ?>
                 <div class="lm-kv"><span><?php esc_html_e('Scheduled rescan', 'devdome-link-monitor'); ?></span><span class="<?php echo ($cadence !== 'off' && isset($cadence_labels[$cadence])) ? 'lm-on' : 'lm-off'; ?>"><?php echo esc_html(isset($cadence_labels[$cadence]) ? $cadence_labels[$cadence] : $cadence_labels['off']); ?></span></div>
-                <div class="lm-kv"><span><?php esc_html_e('Email on new broken links', 'devdome-link-monitor'); ?></span><span class="<?php echo $email_on ? 'lm-on' : 'lm-off'; ?>"><?php echo $email_on ? esc_html($email_to) : esc_html__('Off', 'devdome-link-monitor'); ?></span></div>
+                <div class="lm-kv"><span><?php esc_html_e('Email on new broken links', 'devdome-link-monitor'); ?></span><span class="<?php echo $email_on ? 'lm-on' : 'lm-off'; ?>"><?php echo $email_on ? (current_user_can(devdlink_capability('configure')) ? esc_html($email_to) : esc_html__('On', 'devdome-link-monitor')) : esc_html__('Off', 'devdome-link-monitor'); // the address itself only for those who may configure ?></span></div>
                 <?php if ($email_on) :
                     $mail_status = (string) devdlink_get_setting('email_last_status', '');
                     $mail_at = devdlink_get_int('email_last_at', 0);
@@ -946,7 +954,7 @@ function devdlink_render_dashboard_tab($s)
                         $mail_txt = sprintf(__('Sent %s', 'devdome-link-monitor'), wp_date(get_option('date_format') . ' ' . get_option('time_format'), $mail_at));
                     } elseif ($mail_status === 'failed') {
                         $mail_cls = 'lm-bad';
-                        $mail_txt = __('Failed: this site cannot send email', 'devdome-link-monitor');
+                        $mail_txt = __('Not sent after the last scan', 'devdome-link-monitor');
                     } else {
                         $mail_cls = 'lm-off';
                         $mail_txt = __('Nothing new to report yet', 'devdome-link-monitor');
@@ -1111,10 +1119,15 @@ function devdlink_render_links_tab($s)
 
 function devdlink_render_settings_tab()
 {
+    if (!current_user_can(devdlink_capability('configure'))) {
+        // A viewer was handed the whole panel in the page source, the connected account's email included.
+        echo '<p class="dd-hint">' . esc_html__('You do not have permission to change the settings of Link Monitor.', 'devdome-link-monitor') . '</p>';
+        return;
+    }
     $timeout = devdlink_get_int('check_timeout', 10);
     $chunk = devdlink_get_int('scan_chunk_size', 50);
     $batch = devdlink_get_int('check_batch_size', 15);
-    $ua = (string) devdlink_get_setting('user_agent', 'Mozilla/5.0 (compatible; DevDomeLinkMonitor/' . DEVDLINK_VERSION . '; +https://devdome.com)');
+    $ua = devdlink_user_agent();
     $excluded = devdlink_get_array('excluded_domains');
     $purge = devdlink_get_int('purge_days', 90);
     $sched = (string) devdlink_get_setting('scheduled_rescan', 'off');
@@ -1374,7 +1387,7 @@ function devdlink_handle_export_links()
 
     // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fopen -- streaming CSV rows to php://output for a nonce + capability gated admin download.
     $out = fopen('php://output', 'w');
-    fputcsv($out, array('url', 'status', 'reason', 'http_code', 'anchor', 'found_in', 'redirect_url', 'checked_at'));
+    fputcsv($out, array('url', 'status', 'reason', 'http_code', 'anchor', 'found_in', 'redirect_url', 'checked_at'), ',', '"', '\\');
 
     $last = 0;
     do {
@@ -1388,7 +1401,7 @@ function devdlink_handle_export_links()
             500
         ), ARRAY_A);
         if (devdlink_db_guard_failed()) {
-            fputcsv($out, array(devdlink_db_guard_message()));
+            fputcsv($out, array(devdlink_db_guard_message()), ',', '"', '\\');
             break;
         }
         if (!$rows) {
@@ -1407,11 +1420,11 @@ function devdlink_handle_export_links()
                 $cell($found),
                 $cell((string) $r['redirect_url']),
                 $cell((string) $r['checked_at']),
-            ));
+            ), ',', '"', '\\');
         }
     } while (count($rows) === 500);
     if (devdlink_db_guard_failed()) {
-        fputcsv($out, array(devdlink_db_guard_message())); // the page lookups of the last chunk
+        fputcsv($out, array(devdlink_db_guard_message()), ',', '"', '\\'); // the page lookups of the last chunk
     }
     devdlink_db_guard_end();
     // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fclose

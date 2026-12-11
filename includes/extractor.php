@@ -138,7 +138,11 @@ function devdlink_extract_from_html($html)
             }
             $inner  = ($t['inner_start'] !== null) ? substr($html, $t['inner_start'], $t['inner_end'] - $t['inner_start']) : '';
             $anchor = wp_strip_all_tags((string) $inner);
-            $anchor = trim(preg_replace('~\s+~u', ' ', $anchor));
+            $flat = preg_replace('~\s+~u', ' ', $anchor);
+            if ($flat === null) {
+                $flat = preg_replace('~\s+~', ' ', $anchor); // text that is not valid UTF-8: the /u pattern answers null
+            }
+            $anchor = trim((string) $flat);
             $anchor = devdlink_truncate($anchor, 191);
             $out[] = array('url' => $url, 'type' => 'href', 'anchor' => $anchor);
         } else {
@@ -206,8 +210,13 @@ function devdlink_meta_collect($value, $key, $depth, &$out)
     if ($depth > 3 || count($out) > 500) {
         return;
     }
-    if (is_string($value) && function_exists('maybe_unserialize') && strlen($value) > 2 && preg_match('~^[aO]:\d+:~', $value)) {
-        $value = maybe_unserialize($value);
+    if (is_string($value) && strlen($value) > 2 && preg_match('~^a:\d+:~', $value)) {
+        // Arrays only, and no objects inside them: a custom field can hold a serialized object typed in by an
+        // author, and building it here would run that class's code.
+        $list = @unserialize($value, array('allowed_classes' => false)); // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged, WordPress.PHP.DiscouragedPHPFunctions.serialize_unserialize -- reads a stored array; classes disallowed.
+        if (is_array($list)) {
+            $value = $list;
+        }
     }
     if (is_array($value)) {
         foreach ($value as $v) {
@@ -252,8 +261,12 @@ function devdlink_extract_extra_chunk($scan_id, $step, $cursor, $chunk)
     if ($step === 'comments') {
         // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- chunked ID-bounded walk over approved comments; values bound via prepare.
         $rows = $wpdb->get_results($wpdb->prepare(
-            "SELECT comment_ID, comment_post_ID, comment_content FROM {$wpdb->comments}
-             WHERE comment_approved = '1' AND comment_ID > %d ORDER BY comment_ID ASC LIMIT %d",
+            "SELECT c.comment_ID, c.comment_post_ID, c.comment_content FROM {$wpdb->comments} c
+             INNER JOIN {$wpdb->posts} p ON p.ID = c.comment_post_ID
+             LEFT JOIN {$wpdb->posts} pp ON pp.ID = p.post_parent
+             WHERE c.comment_approved = '1' AND p.post_password = ''
+               AND (p.post_status = 'publish' OR (p.post_type = 'attachment' AND p.post_status = 'inherit' AND pp.post_status = 'publish' AND pp.post_password = ''))
+               AND c.comment_ID > %d ORDER BY c.comment_ID ASC LIMIT %d",
             $cursor,
             $chunk
         ));
